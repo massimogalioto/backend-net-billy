@@ -3,6 +3,7 @@ import base64
 import json
 import unittest
 from unittest.mock import MagicMock, patch
+from types import SimpleNamespace
 
 import database_service as database
 import salva_offerta_endpoint as endpoint
@@ -73,7 +74,25 @@ class DuplicateTests(unittest.TestCase):
         self.assertEqual(endpoint.OffertaInput(**{**OFFER, "tariffa": "Variabile", "spread": 0.015}).spread, 0.015)
         with self.assertRaises(endpoint.ValidationError):
             endpoint.OffertaInput(**{**OFFER, "tariffa": "Variabile", "spread": "abc"})
-        self.assertIsNone(endpoint.OffertaInput(**{**OFFER, "prezzo_kwh": None}).prezzo_kwh)
+        with self.assertRaises(endpoint.ValidationError):
+            endpoint.OffertaInput(**{**OFFER, "prezzo_kwh": None})
+
+    def test_fixed_offer_requires_finite_price_and_valid_price_is_accepted(self):
+        for price in (None, float("nan"), float("inf"), float("-inf")):
+            with self.subTest(price=price), self.assertRaises(endpoint.ValidationError):
+                endpoint.OffertaInput(**{**OFFER, "prezzo_kwh": price})
+        self.assertEqual(endpoint.OffertaInput(**OFFER).prezzo_kwh, 0.12)
+
+    def test_fixed_offer_without_price_returns_validation_error_before_persistence(self):
+        payload = {**OFFER, "prezzo_kwh": None}
+        with patch.object(endpoint, "find_duplicate_cte_offer") as duplicate, patch.object(
+            endpoint, "insert_offer"
+        ) as insert:
+            response = endpoint.salva(payload, SimpleNamespace(tenant_id="test"))
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(json.loads(response.body)["message"], "Prezzo fisso obbligatorio e valido")
+        duplicate.assert_not_called()
+        insert.assert_not_called()
 
     def test_variable_persistence_receives_non_null_spread(self):
         payload = {**OFFER, "tariffa": "Variabile", "prezzo_kwh": None, "spread": None}
@@ -106,7 +125,7 @@ class DuplicateTests(unittest.TestCase):
         ) as capacity, patch.object(
             endpoint, "upload_cte_pdf", return_value={"object_key": "cte/key", "filename": "test.pdf", "content_type": "application/pdf", "size_bytes": 13}
         ) as upload, patch.object(endpoint, "insert_offer", return_value="new") as insert:
-            self.assertEqual(endpoint.salva_manuale(payload, "test"), {"successo": True, "id": "new"})
+            self.assertEqual(endpoint.salva_manuale(payload, SimpleNamespace(tenant_id="test")), {"successo": True, "id": "new"})
         capacity.assert_called_once()
         upload.assert_called_once()
         insert.assert_called_once()
@@ -117,7 +136,7 @@ class DuplicateTests(unittest.TestCase):
         with patch.dict("os.environ", {"API_SECRET_KEY": "test"}), patch.object(
             endpoint, "find_duplicate_cte_offer", return_value="existing"
         ), patch.object(endpoint, "upload_cte_pdf") as upload, patch.object(endpoint, "insert_offer") as insert:
-            response = endpoint.salva(offer, "test")
+            response = endpoint.salva(offer, SimpleNamespace(tenant_id="test"))
         self.assertEqual(response.status_code, 409)
         self.assertEqual(json.loads(response.body), {"detail": "CTE già presente", "existing_offer_id": "existing"})
         upload.assert_not_called()
@@ -131,9 +150,9 @@ class DuplicateTests(unittest.TestCase):
             endpoint, "find_duplicate_cte_offer", side_effect=lambda *args, **kwargs: calls.append("check")
         ), patch.object(endpoint, "ensure_active_cte_capacity", side_effect=lambda *args: calls.append("limit")
         ), patch.object(endpoint, "upload_cte_pdf", side_effect=lambda *args: calls.append("upload") or {"object_key": "pdf"}), patch.object(
-            endpoint, "insert_offer", side_effect=lambda *args: calls.append("insert") or "new"
+            endpoint, "insert_offer", side_effect=lambda *args, **kwargs: calls.append("insert") or "new"
         ):
-            self.assertEqual(endpoint.salva(offer, "test"), {"successo": True, "id": "new"})
+            self.assertEqual(endpoint.salva(offer, SimpleNamespace(tenant_id="test")), {"successo": True, "id": "new"})
         self.assertEqual(calls, ["check", "limit", "upload", "insert"])
 
 

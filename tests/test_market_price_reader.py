@@ -14,6 +14,13 @@ PREVIOUS = date(2026, 9, 1)
 
 
 class ReaderTests(unittest.TestCase):
+    def setUp(self):
+        fingerprint = patch.object(service, "database_fingerprint", return_value={
+            "host": "offline-test", "database": "offline-test",
+        })
+        fingerprint.start()
+        self.addCleanup(fingerprint.stop)
+
     def test_psv_current_month_keeps_ccr_separate(self):
         with patch.object(service, "get_psv_month_price", return_value={"value_eur_smc": Decimal("0.800"), "disp": Decimal("0.035")}) as read:
             self.assertEqual(service.get_prezzo_mercato("Gas", "2026-10-06"), {"prezzo_medio": 0.8, "disp": 0.035})

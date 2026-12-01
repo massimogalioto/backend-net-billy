@@ -1,9 +1,17 @@
 from database_service import get_offerte
-from market_price_service import get_prezzo_mercato
+from market_price_service import MarketPriceError, get_prezzo_mercato
 from datetime import datetime
+from decimal import Decimal
+import math
 import logging
 
 logger = logging.getLogger("uvicorn.error")
+
+
+def _finite_number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float, Decimal)):
+        return None
+    return float(value) if math.isfinite(float(value)) else None
 
 def confronta_offerte(bolletta, *, tenant_id=None):
     kwh_totali = bolletta["kwh_totali"]
@@ -23,26 +31,47 @@ def confronta_offerte(bolletta, *, tenant_id=None):
     if customer_power_kw is None:
         logger.warning("customer_power_kw missing - power eligibility filter skipped")
     offerte = get_offerte(tipo_fornitura, tipologia_cliente, customer_power_kw, tenant_id=tenant_id)
-    #prezzo_mercato = get_prezzo_mercato(tipo_fornitura, data)
-    dati_mercato = get_prezzo_mercato(tipo_fornitura, data)
-    #ricavo sia prezzo del PUN/PSV che spesa per dispacciamento ccr ecc ecc
-    prezzo_mercato = dati_mercato["prezzo_medio"]
-    disp = dati_mercato["disp"]
+    candidati = []
+    for offerta in offerte:
+        fields = offerta.get("fields", {})
+        tipo_tariffa = fields.get("Tipo tariffa")
+        id_offerta = fields.get("id_offerta") or offerta.get("id")
+        if tipo_tariffa == "Fisso":
+            prezzo = _finite_number(fields.get("Prezzo fisso €/kWh"))
+            if prezzo is None:
+                logger.warning("[CONFRONTO] offerta esclusa id=%s motivo=prezzo_fisso_non_valido", id_offerta)
+                continue
+            candidati.append((offerta, prezzo))
+        elif tipo_tariffa == "Variabile":
+            spread = _finite_number(fields.get("Spread €/kWh"))
+            if spread is None:
+                logger.warning("[CONFRONTO] offerta esclusa id=%s motivo=spread_non_valido", id_offerta)
+                continue
+            candidati.append((offerta, spread))
 
-    
+    prezzo_mercato = None
+    disp = None
+    if any(offerta.get("fields", {}).get("Tipo tariffa") == "Variabile"
+           for offerta, _ in candidati):
+        try:
+            dati_mercato = get_prezzo_mercato(tipo_fornitura, data)
+            prezzo_mercato = dati_mercato["prezzo_medio"]
+            disp = dati_mercato["disp"]
+        except MarketPriceError as error:
+            logger.warning("[CONFRONTO] offerte variabili escluse: prezzo di mercato non disponibile: %s", error)
+
     confronti = []
 
-    for offerta in offerte:
+    for offerta, valore_economico in candidati:
         fields = offerta.get("fields", {})
         tipo_tariffa = fields.get("Tipo tariffa")
         costo_fisso = fields.get("Costo fisso mensile", 0)
         id_offerta = fields.get("id_offerta")
 
         if tipo_tariffa == "Fisso":
-            prezzo_kwh = fields.get("Prezzo fisso €/kWh", 0) 
-        elif tipo_tariffa == "Variabile":
-            spread = fields.get("Spread €/kWh", 0)
-            prezzo_kwh = prezzo_mercato + spread
+            prezzo_kwh = valore_economico
+        elif prezzo_mercato is not None:
+            prezzo_kwh = prezzo_mercato + valore_economico
         else:
             continue
 

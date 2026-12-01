@@ -7,6 +7,7 @@ from auth_service import CurrentUser, current_user
 from plan_service import UsageLimitError, ensure_active_cte_capacity
 from cte_extraction import normalize_variable_spread
 import logging
+import math
 import base64
 import binascii
 
@@ -57,19 +58,36 @@ class OffertaInput(BaseModel):
             return "Gas"
         raise ValueError("Campo obbligatorio o non riconosciuto")
 
+    @validator("prezzo_kwh", "spread", "costo_fisso")
+    def finite_economic_value(cls, value):
+        if value is not None and not math.isfinite(value):
+            raise ValueError("Valore economico non valido")
+        return value
+
+    @validator("prezzo_kwh", always=True)
+    def fixed_offer_requires_price(cls, value, values):
+        tariff = str(values.get("tariffa") or "").strip().lower()
+        if tariff == "fisso" and value is None:
+            raise ValueError("Una tariffa Fisso richiede un prezzo valido")
+        return value
+
 
 def _validation_error(payload: dict, error: ValidationError):
     errors = []
     for item in error.errors():
         field = str(item["loc"][-1])
-        errors.append({"field": field, "message": "Campo obbligatorio o non riconosciuto"})
+        message = ("Prezzo fisso obbligatorio e valido" if field == "prezzo_kwh"
+                   else "Campo obbligatorio o non riconosciuto")
+        errors.append({"field": field, "message": message})
     extracted_data = {key: value for key, value in payload.items()
                       if key not in {"cte_pdf", "cte_retry_token", "tenant_id"}}
     return JSONResponse(status_code=422, content={
         "status": "validation_error",
-        "message": "Tipo fornitura non riconosciuto" if any(
+        "message": ("Tipo fornitura non riconosciuto" if any(
             item["field"] == "tipo_fornitura" for item in errors
-        ) else "Dati CTE non validi",
+        ) else "Prezzo fisso obbligatorio e valido" if any(
+            item["field"] == "prezzo_kwh" for item in errors
+        ) else "Dati CTE non validi"),
         "errors": errors,
         "extracted_data": extracted_data,
     })

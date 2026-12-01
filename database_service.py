@@ -4,6 +4,7 @@ This module deliberately exposes the same Airtable-shaped records consumed by
 the comparison algorithm, keeping calculation code independent of persistence.
 """
 import os
+import math
 from decimal import Decimal
 from datetime import date
 from typing import Any
@@ -350,6 +351,12 @@ def update_cte_offer(offer_id: str, changes: dict[str, Any], *, tenant_id: str |
         if current is None:
             return False
         merged = {**current, **changes}
+        if str(merged.get("tariff_type") or "").strip().lower() == "fisso":
+            fixed_price = merged.get("fixed_price_kwh")
+            if (isinstance(fixed_price, bool) or
+                    not isinstance(fixed_price, (int, float, Decimal)) or
+                    not math.isfinite(float(fixed_price))):
+                raise ValueError("Una tariffa Fisso richiede un prezzo valido")
         if (not _cte_is_active(current.get("valid_until")) and
                 _cte_is_active(merged.get("valid_until"))):
             from plan_service import ensure_active_cte_capacity

@@ -28,6 +28,9 @@ class CursorAdapter:
     def fetchone(self):
         return dict(self.cursor.fetchone())
 
+    def fetchall(self):
+        return [dict(row) for row in self.cursor.fetchall()]
+
 
 class ConnectionAdapter:
     def __init__(self, connection):
@@ -52,6 +55,11 @@ class WeightedPunTests(unittest.TestCase):
         context = patch.object(database, "_connection", return_value=ConnectionAdapter(self.conn))
         context.start()
         self.addCleanup(context.stop)
+        fingerprint = patch.object(service, "database_fingerprint", return_value={
+            "host": "offline-test", "database": "offline-test",
+        })
+        fingerprint.start()
+        self.addCleanup(fingerprint.stop)
 
     def add(self, day, price, count, disp=0.02):
         self.conn.execute("INSERT INTO market_prices VALUES ('PUN', ?, ?, ?, ?)", (day, price, disp, count))

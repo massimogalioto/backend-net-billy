@@ -2,6 +2,7 @@ from datetime import date
 import sqlite3
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
@@ -46,7 +47,9 @@ class ArchiveTests(unittest.TestCase):
         self.patch.start(); self.addCleanup(self.patch.stop)
         self.env = patch.dict("os.environ", {"DEFAULT_TENANT_ID": "tenant-a"})
         self.env.start(); self.addCleanup(self.env.stop)
-        app = FastAPI(); app.include_router(endpoint.router)
+        app = FastAPI()
+        app.dependency_overrides[endpoint.current_user] = lambda: SimpleNamespace(tenant_id="tenant-a")
+        app.include_router(endpoint.router)
         self.client = TestClient(app)
 
     def test_future_today_null_visible_expired_and_other_tenant_excluded(self):
@@ -101,6 +104,19 @@ class ArchiveTests(unittest.TestCase):
     def test_expired_edit_removed_from_active_archive(self):
         self.assertEqual(self.client.patch("/cte-offers/future", json={"valid_until": "2026-10-01"}).status_code, 200)
         self.assertNotIn("future", {row["id"] for row in database.list_cte_offers()})
+
+    def test_edit_cannot_leave_fixed_offer_without_valid_price(self):
+        self.conn.execute("UPDATE cte_offers SET tariff_type='Fisso', fixed_price_kwh=NULL WHERE id='future'")
+        user = SimpleNamespace(tenant_id="tenant-a")
+        with self.assertRaisesRegex(endpoint.HTTPException, "prezzo valido") as error:
+            endpoint.edit_cte("future", endpoint.CteOfferPatch(notes="unchanged economics"), user)
+        self.assertEqual(error.exception.status_code, 422)
+        self.assertEqual(endpoint.edit_cte(
+            "future", endpoint.CteOfferPatch(fixed_price_kwh=0.12), user
+        ), {"status": "updated", "id": "future"})
+        self.assertEqual(self.conn.execute(
+            "SELECT fixed_price_kwh FROM cte_offers WHERE id='future'"
+        ).fetchone()[0], 0.12)
 
 
 if __name__ == "__main__": unittest.main()
