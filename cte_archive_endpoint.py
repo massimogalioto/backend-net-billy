@@ -1,6 +1,7 @@
 from datetime import date
 import math
 import re
+import logging
 from pydantic import BaseModel, validator
 from fastapi import APIRouter, Depends, HTTPException
 from database_service import ConfigurationError, list_cte_offers, update_cte_offer
@@ -9,6 +10,7 @@ from plan_service import UsageLimitError
 from economic_model import EconomicDetails
 
 router = APIRouter()
+logger = logging.getLogger("uvicorn.error")
 
 
 @router.get("/cte-offers")
@@ -19,6 +21,7 @@ def cte_archive(customer_type: str | None = None, supply_type: str | None = None
     except ConfigurationError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except Exception as error:
+        logger.exception("[CTE archive] list_cte_offers failed")
         raise HTTPException(status_code=503, detail="Archivio CTE non disponibile") from error
 
 
