@@ -8,6 +8,9 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from cte_notes import format_cte_notes
 from cte_validity import normalize_cte_validity
+from economic_model import (EconomicDetails, LOW_VOLTAGE_LOSS_COEFFICIENT,
+                            classify_fixed_electricity, normalize_fixed_price,
+                            normalize_spread)
 from scaledown_provider import ScaleDownResponseError, extract_pdf
 
 logger = logging.getLogger("uvicorn.error")
@@ -19,11 +22,25 @@ CTE_ENTITIES = {
     "tariffa": "Identifica Fisso oppure Variabile per il periodo iniziale. PUN, PUN Index GME e PSV sono Variabile anche con spread zero. Non usare le condizioni di rinnovo; se mista o ambigua non inventare.",
     "fornitore": "Società che vende energia al cliente, non distributore o gestore di rete.",
     "nome_offerta": "Denominazione commerciale esatta dell'offerta.",
-    "prezzo_energia_iniziale": "Prezzo unitario iniziale della sola componente energia. Escludi rinnovi, trasporto, oneri, IVA e imposte. Restituisci il testo numerico senza calcoli.",
+    "prezzo_energia_iniziale": "Prezzo unitario originale iniziale della componente indicata nel documento. Non normalizzare e non fare calcoli. Escludi rinnovi, trasporto, oneri, IVA e imposte.",
     "unita_prezzo_energia": "Unità originale associata al prezzo energia iniziale, per esempio €/kWh o €/Smc.",
+    "denominazione_prezzo": "Denominazione documentale della componente del prezzo, per esempio Pnetto, Plordo, Pvol, Prezzo Luce o componente energia.",
+    "prezzo_perimetro": "Indica se il prezzo è della sola energia oppure sintetico/all-in. Restituisci Sola energia, All-in o Non determinabile.",
+    "perdite_indicazione": "Testo documentale che indica se le perdite di rete sono incluse, escluse, nette, lorde o contraddittorie. Non dedurre e non calcolare.",
+    "coefficiente_perdite": "Coefficiente numerico documentale delle perdite, solo se esplicito o univocamente indicato. Non calcolare.",
+    "livello_tensione": "Livello di tensione esplicitamente applicabile all'offerta, per esempio bassa tensione (BT). Ometti se non indicato.",
     "prezzo_energia_rinnovo": "Prezzo previsto esclusivamente dopo il periodo iniziale; non confonderlo con il prezzo iniziale.",
     "spread": "Maggiorazione unitaria iniziale applicata a PUN o PSV. Non usare spread di rinnovo e non confondere con altri corrispettivi.",
     "unita_spread": "Unità originale dello spread iniziale.",
+    "coefficiente_spread": "Coefficiente esplicitamente applicato allo spread. Ometti se non indicato.",
+    "maggiorazione_complessiva": "Maggiorazione costante complessiva della formula variabile, se esplicitamente indicata e diversa dal solo spread puro.",
+    "unita_maggiorazione_complessiva": "Unità della maggiorazione complessiva.",
+    "indice_mercato": "Indice di mercato documentale, per esempio PUN, PUN Index GME, PSV o PSVDA.",
+    "coefficiente_indice": "Coefficiente moltiplicativo esplicitamente applicato all'indice di mercato.",
+    "altri_corrispettivi_unitari_totale": "Somma unitaria esplicitamente indicata degli altri corrispettivi di vendita non già compresi nel prezzo o nella maggiorazione. Non sommare valori autonomamente.",
+    "unita_altri_corrispettivi": "Unità degli altri corrispettivi unitari.",
+    "formula_documentale": "Formula economica così come scritta nel documento, senza interpretarla o eseguirla.",
+    "evidenza_economica": "Breve citazione o riferimento di pagina/sezione che giustifica prezzo, perdite e formula.",
     "quota_commercializzazione": "Corrispettivo fisso commerciale di vendita CCV, PCV o equivalente. Escludi quote regolate, rete e oneri. Restituisci l'importo senza conversioni.",
     "periodicita_quota_commercializzazione": "Periodicità esplicita della quota commerciale: Mensile oppure Annuale. Se assente ometti il campo.",
     "valid_from": "Data esplicita di inizio della validità commerciale, non data documento o decorrenza cliente.",
@@ -37,6 +54,7 @@ CTE_ENTITIES = {
     "dispacciamento_importo": "Corrispettivo di dispacciamento esplicitamente quantificato; non estrarre un semplice riferimento normativo.",
     "dispacciamento_unita": "Unità originale del corrispettivo di dispacciamento quantificato.",
     "dispacciamento_riferimento_arera": "Riferimento ARERA sul dispacciamento quando non è indicato un importo numerico.",
+    "dispacciamento_stato": "Indica: Incluso, Separato con importo, Separato regolatorio, Non applicabile o Non determinabile.",
 }
 
 
@@ -49,9 +67,23 @@ class CTERawExtraction(BaseModel):
     nome_offerta: str | None = None
     prezzo_energia_iniziale: str | None = None
     unita_prezzo_energia: str | None = None
+    denominazione_prezzo: str | None = None
+    prezzo_perimetro: str | None = None
+    perdite_indicazione: str | None = None
+    coefficiente_perdite: str | None = None
+    livello_tensione: str | None = None
     prezzo_energia_rinnovo: str | None = None
     spread: str | None = None
     unita_spread: str | None = None
+    coefficiente_spread: str | None = None
+    maggiorazione_complessiva: str | None = None
+    unita_maggiorazione_complessiva: str | None = None
+    indice_mercato: str | None = None
+    coefficiente_indice: str | None = None
+    altri_corrispettivi_unitari_totale: str | None = None
+    unita_altri_corrispettivi: str | None = None
+    formula_documentale: str | None = None
+    evidenza_economica: str | None = None
     quota_commercializzazione: str | None = None
     periodicita_quota_commercializzazione: Literal["Mensile", "Annuale"] | None = None
     valid_from: str | None = None
@@ -65,6 +97,7 @@ class CTERawExtraction(BaseModel):
     dispacciamento_importo: str | None = None
     dispacciamento_unita: str | None = None
     dispacciamento_riferimento_arera: str | None = None
+    dispacciamento_stato: str | None = None
 
 
 _ALIASES = {
@@ -76,13 +109,30 @@ _ALIASES = {
 }
 
 
+_NULL_LIKE_VALUES = frozenset({"null", "none", "n/a", "na"})
+
+
+def _normalize_structured_value(value: object) -> str | None:
+    """Interpret scalar entity values without changing explicit zero."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned or cleaned.casefold() in _NULL_LIKE_VALUES:
+            return None
+        return cleaned
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
 def _entity_values(entities: list[dict]) -> dict:
     selected: dict[str, tuple[float, str]] = {}
     for entity in entities:
         field = entity["type"].strip()
         if field not in CTE_ENTITIES:
             continue
-        text = entity["text"].strip()
+        text = _normalize_structured_value(entity.get("text"))
         if not text:
             continue
         confidence = float(entity["confidence"]) if entity.get("confidence") is not None else -1.0
@@ -171,8 +221,122 @@ def _date(value):
 
 
 def _text(value):
-    cleaned = str(value or "").strip()
-    return cleaned or None
+    return _normalize_structured_value(value)
+
+
+def _scope(value, has_price):
+    text = (_text(value) or "").casefold()
+    if "all" in text or "sintetic" in text:
+        return "all_in"
+    if "sola" in text or "energia" in text:
+        return "energy_only"
+    # The extraction contract asks specifically for the component price.
+    return "energy_only" if has_price else "unknown"
+
+
+def _dispatch_mode(data):
+    text = (_text(data.get("dispacciamento_stato")) or "").casefold()
+    if "inclus" in text:
+        return "included"
+    if "non applic" in text:
+        return "not_applicable"
+    if _text(data.get("dispacciamento_importo")) or "importo" in text:
+        return "explicit"
+    if _text(data.get("dispacciamento_riferimento_arera")) or "regol" in text:
+        return "regulated"
+    return "unknown"
+
+
+def _economic_contract(data, *, candidate_mode: bool = False):
+    supply, tariff = data["tipo_fornitura"], data["tariffa"]
+    original = _economic_value(data["prezzo_energia_iniziale"], data["unita_prezzo_energia"], supply)
+    scope = _scope(data.get("prezzo_perimetro"), original is not None)
+    documentary_coefficient = _positive_number(data.get("coefficiente_perdite"))
+    coefficient = documentary_coefficient
+    if supply == "Gas":
+        coefficient = 1.0
+        classification = None
+    elif tariff != "Fisso":
+        # Variable electricity represents losses through the documented index
+        # and spread coefficients, not through the fixed-price classification.
+        coefficient = 1.0
+        classification = None
+    else:
+        indication = _text(data.get("perdite_indicazione"))
+        classification = classify_fixed_electricity(
+            indication=indication, label=_text(data.get("denominazione_prezzo")), scope=scope)
+        if candidate_mode and "bassa tensione" in (_text(data.get("livello_tensione")) or "").casefold():
+            # The approved BT convention is authoritative for the calculation;
+            # keep the provider value only as documentary metadata.
+            coefficient = float(LOW_VOLTAGE_LOSS_COEFFICIENT)
+        elif coefficient is None and "bassa tensione" in (_text(data.get("livello_tensione")) or "").casefold():
+            coefficient = 1.10
+        coefficient = coefficient or 1.0
+
+    pure_spread = _economic_value(data.get("spread"), data.get("unita_spread"), supply)
+    spread_coefficient = _positive_number(data.get("coefficiente_spread")) or 1.0
+    aggregate = _economic_value(data.get("maggiorazione_complessiva"), data.get("unita_maggiorazione_complessiva"), supply)
+    if tariff == "Variabile":
+        if aggregate is not None:
+            normalized_spread = float(normalize_spread(pure_spread, spread_coefficient, aggregate))
+        elif pure_spread is not None:
+            normalized_spread = float(normalize_spread(pure_spread, spread_coefficient))
+        elif _text(data.get("spread")):
+            normalized_spread = normalize_variable_spread(tariff, data.get("spread"), pure_spread)
+        else:
+            normalized_spread = normalize_variable_spread(tariff, data.get("spread"))
+    else:
+        normalized_spread = None
+
+    fixed_price = None
+    if tariff == "Fisso" and original is not None:
+        if supply == "Gas":
+            fixed_price = original
+        elif classification != "ambiguo":
+            fixed_price = float(normalize_fixed_price(original, classification, coefficient))
+
+    dispatch_mode = _dispatch_mode(data)
+    if candidate_mode and dispatch_mode == "unknown":
+        # The approved conventional path does not require a documentary
+        # numeric value for regulated electricity components.  This does not
+        # invent a provider value: the comparison layer supplies the approved
+        # centralized convention once the commercial fields are valid.
+        dispatch_mode = "regulated" if supply == "Luce" else "not_applicable"
+    dispatch_value = _economic_value(data.get("dispacciamento_importo"), data.get("dispacciamento_unita"), supply)
+    additional = _economic_value(data.get("altri_corrispettivi_unitari_totale"), data.get("unita_altri_corrispettivi"), supply) or 0.0
+    details = EconomicDetails.model_validate({
+        "original_price": {"value": None if original is None else str(original),
+                           "unit": _text(data.get("unita_prezzo_energia")),
+                           "label": _text(data.get("denominazione_prezzo")), "scope": scope},
+        "loss_classification": classification,
+        "spread": {"pure": None if pure_spread is None else str(pure_spread),
+                   "coefficient": str(spread_coefficient),
+                   "normalized": None if normalized_spread is None else str(normalized_spread),
+                   "unit": _text(data.get("unita_spread") or data.get("unita_maggiorazione_complessiva")),
+                   "status": ("explicit_zero" if pure_spread == 0 else "documented" if pure_spread is not None
+                              else "proposed_zero" if tariff == "Variabile" else "unknown")},
+        "dispatch": {"mode": dispatch_mode,
+                     "value": None if dispatch_value is None else str(dispatch_value),
+                     "unit": _text(data.get("dispacciamento_unita")),
+                     "regulatory_reference": _text(data.get("dispacciamento_riferimento_arera"))},
+        "reference_index": _text(data.get("indice_mercato")),
+        "documentary_formula": _text(data.get("formula_documentale")),
+        "evidence": {"text": _text(data.get("evidenza_economica"))},
+        "review_status": ("insufficient" if classification == "ambiguo" or dispatch_mode == "unknown"
+                          else "normalized"),
+        "warning": ("Perdite non specificate: prezzo considerato netto secondo la convenzione NET BILLY."
+                    if classification == "netto_presunto" else None),
+    })
+    result = {
+        "prezzo_kwh": fixed_price, "spread": normalized_spread,
+        "index_coefficient": _positive_number(data.get("coefficiente_indice")) or 1.0,
+        "loss_coefficient": coefficient,
+        "additional_unit_cost": additional,
+        "economic_details": details.model_dump(mode="json"),
+    }
+    if candidate_mode:
+        result["documentary_loss_coefficient"] = documentary_coefficient
+    return result
 
 
 def _validation_error(error: ValidationError, duration_ms):
@@ -185,13 +349,50 @@ def _validation_error(error: ValidationError, duration_ms):
     ) from error
 
 
-def extract_cte(file_bytes: bytes) -> dict:
-    entities = extract_pdf(file_bytes, CTE_ENTITIES)
+def extract_cte(file_bytes: bytes, *, profile: str = "legacy") -> dict:
+    """Extract one CTE using the selected operational profile.
+
+    ``legacy`` is intentionally the default.  The candidate profile is opt-in
+    and only changes the ScaleDown extraction contract; normalization and the
+    economic model remain the same deterministic application code.
+    """
+    adapter_metadata = None
+    if profile == "candidate_v2":
+        from candidate_parser_adapter import adapt_entities, canonical_loss_inclusion
+        from extraction_profiles import candidate_profile
+
+        selected_profile = candidate_profile()
+        raw_entities = extract_pdf(
+            file_bytes, dict(selected_profile.entities), instruction=selected_profile.prompt
+        )
+        adapted = adapt_entities(raw_entities)
+        entities = adapted["selected_entities"]
+        adapter_metadata = {
+            "profile_id": selected_profile.profile_id,
+            "entity_count": len(selected_profile.entities),
+            "received_count": len(raw_entities),
+            "duplicates": adapted["duplicates"],
+            "unrecognized_count": len(adapted["unrecognized"]),
+            "loss_inclusion": canonical_loss_inclusion(adapted)[0],
+        }
+        canonical_inclusion = canonical_loss_inclusion(adapted)[0]
+    elif profile == "legacy":
+        entities = extract_pdf(file_bytes, CTE_ENTITIES)
+    else:
+        raise ValueError(f"Profilo CTE non supportato: {profile}")
     try:
         raw = CTERawExtraction.model_validate(_normalize_choices(_entity_values(entities)))
     except ValidationError as error:
         _validation_error(error, getattr(entities, "duration_ms", None))
     data = raw.model_dump()
+    if profile == "candidate_v2":
+        # Feed only the canonical semantic classification into the economic
+        # normalizer; the raw/provider value remains preserved in the profile
+        # metadata and is never rewritten in cache.
+        if canonical_inclusion == "excluded":
+            data["perdite_indicazione"] = "Perdite escluse"
+        elif canonical_inclusion == "included":
+            data["perdite_indicazione"] = "Perdite incluse"
     fixed_cost = _number(data["quota_commercializzazione"])
     if fixed_cost is not None and data["periodicita_quota_commercializzazione"] == "Annuale":
         fixed_cost /= 12
@@ -207,14 +408,13 @@ def extract_cte(file_bytes: bytes) -> dict:
     elif _text(data["dispacciamento_riferimento_arera"]):
         extra.append(f"Dispacciamento ARERA: {_text(data['dispacciamento_riferimento_arera'])}")
     other_notes = "; ".join(extra) or None
-    normalized_spread = _economic_value(data["spread"], data["unita_spread"], data["tipo_fornitura"])
-    return {
+    economics = _economic_contract(data, candidate_mode=profile == "candidate_v2")
+    if profile == "candidate_v2":
+        economics["economic_details"]["extraction_profile"] = "candidate_v2"
+    result = {
         "fornitore": _text(data["fornitore"]), "nome_offerta": _text(data["nome_offerta"]),
         "tipologia_cliente": data["tipologia_cliente"], "tariffa": data["tariffa"],
-        "prezzo_kwh": _economic_value(data["prezzo_energia_iniziale"], data["unita_prezzo_energia"], data["tipo_fornitura"])
-        if data["tariffa"] == "Fisso" else None,
-        "spread": normalize_variable_spread(data["tariffa"], data["spread"], normalized_spread)
-        if data["tariffa"] == "Variabile" else None,
+        **economics,
         "costo_fisso": fixed_cost, **validity, "vincoli": _text(data["vincoli"]),
         "tipo_fornitura": data["tipo_fornitura"], "min_power_kw": _positive_number(data["min_power_kw"]),
         "max_power_kw": _positive_number(data["max_power_kw"]), "fatturazione": data["fatturazione"],
@@ -222,3 +422,7 @@ def extract_cte(file_bytes: bytes) -> dict:
         "altre_note": other_notes,
         "notes": format_cte_notes(data["fatturazione"], data["recesso_anticipato"], other_notes, data["vincoli"]),
     }
+    if adapter_metadata is not None:
+        adapter_metadata["documentary_loss_coefficient"] = economics["documentary_loss_coefficient"]
+        result["extraction_profile"] = adapter_metadata
+    return result

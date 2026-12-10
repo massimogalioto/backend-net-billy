@@ -7,10 +7,12 @@ import { service, errorMessage } from "@/lib/api";
 import { directConnection, readConnection } from "@/lib/connection";
 import type { Offerta } from "@/lib/types";
 import CommissionManager from "./CommissionManager";
+import EconomicVerification from "./EconomicVerification";
 
-const empty: Offerta = { fornitore: "", nome_offerta: "", tipologia_cliente: "", tariffa: "", prezzo_kwh: null, spread: null, costo_fisso: null, valid_from: null, valid_until: null, fonte_cte: "", vincoli: "", notes: "", tipo_fornitura: "" };
+const empty: Offerta = { fornitore: "", nome_offerta: "", tipologia_cliente: "", tariffa: "", prezzo_kwh: null, spread: null, costo_fisso: null, index_coefficient: 1, loss_coefficient: 1, additional_unit_cost: 0, economic_details: {}, valid_from: null, valid_until: null, fonte_cte: "", vincoli: "", notes: "", tipo_fornitura: "" };
 const numeric = new Set(["prezzo_kwh", "spread", "costo_fisso"]);
-const fields: { key: keyof Offerta; label: string; required?: boolean; type?: string; options?: string[] }[] = [
+type EditableKey = Exclude<keyof Offerta, "economic_details" | "economic_preview">;
+const fields: { key: EditableKey; label: string; required?: boolean; type?: string; options?: string[] }[] = [
   { key: "fornitore", label: "Fornitore", required: true }, { key: "nome_offerta", label: "Nome offerta", required: true },
   { key: "tipo_fornitura", label: "Fornitura", required: true, options: ["Luce", "Gas"] }, { key: "tipologia_cliente", label: "Tipologia cliente", required: true, options: ["Residenziale", "Business"] },
   { key: "tariffa", label: "Tipo tariffa", required: true, options: ["Fisso", "Variabile"] }, { key: "valid_from", label: "Inizio validità (se indicato)", type: "date" }, { key: "valid_until", label: "Valida fino a", type: "date" },
@@ -28,6 +30,7 @@ export default function CteWorkspace() {
   const lock = useRef(false);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
 
   async function extract() {
     if (!file || lock.current) return;
@@ -37,7 +40,9 @@ export default function CteWorkspace() {
       const data = await service<{ output_ai: Partial<Offerta> & { errore?: string } }>("upload-cte", form);
       if (!data.output_ai || Array.isArray(data.output_ai) || typeof data.output_ai !== "object") throw new Error("Il servizio non ha restituito dati CTE validi.");
       if (data.output_ai.errore) throw new Error(data.output_ai.errore);
-      const extracted = { ...empty };
+      // Start from the complete response so versioned economic JSON is not
+      // discarded when the visible legacy fields are sanitized below.
+      const extracted = { ...empty, ...data.output_ai } as Offerta;
       for (const field of fields) {
         const value = data.output_ai[field.key];
         if (value != null) Object.assign(extracted, { [field.key]: numeric.has(field.key) ? (Number.isFinite(Number(value)) ? Number(value) : null) : String(value) });
@@ -47,6 +52,15 @@ export default function CteWorkspace() {
       setOfferta(extracted);
     } catch (err) { setError(errorMessage(err)); }
     finally { lock.current = false; setBusy(null); }
+  }
+  async function preview() {
+    if (!offerta || previewBusy) return;
+    setPreviewBusy(true); setError("");
+    try {
+      const result = await service<{ offerta: Offerta; economic_preview: NonNullable<Offerta["economic_preview"]> }>("normalizza-offerta", offerta);
+      setOfferta({ ...result.offerta, economic_preview: result.economic_preview });
+    } catch (err) { setError(errorMessage(err)); }
+    finally { setPreviewBusy(false); }
   }
   async function save(event: React.FormEvent) {
     event.preventDefault(); if (!offerta || lock.current || saved) return;
@@ -81,7 +95,7 @@ export default function CteWorkspace() {
             {field.options ? <select value={offerta[field.key] ?? ""} required={field.required} onChange={event => setOfferta({ ...offerta, [field.key]: event.target.value })}><option value="">Seleziona…</option>{field.options.map(option => <option key={option}>{option}</option>)}</select>
               : field.type === "textarea" ? <textarea rows={4} value={offerta[field.key] ?? ""} onChange={event => setOfferta({ ...offerta, [field.key]: event.target.value || null })} />
               : <input type={field.type ?? "text"} required={field.required} min={field.type === "number" ? "0" : undefined} step={field.type === "number" ? "any" : undefined} value={offerta[field.key] ?? ""} onChange={event => setOfferta({ ...offerta, [field.key]: numeric.has(field.key) ? (event.target.value === "" ? null : Number(event.target.value)) : (event.target.value || null) })} />}
-          </label>)}</div></fieldset>
+          </label>)}</div><EconomicVerification offer={offerta} onChange={setOfferta} onPreview={() => void preview()} busy={previewBusy} /></fieldset>
           <p className="form-note">* Campi obbligatori. Inserisci manualmente la fonte della CTE.</p>
           {saved ? <div className="alert success" role="status"><CheckCircle2 size={19} /><span>Offerta salvata correttamente.<small>Riferimento: {saved}</small></span></div> : <button className="button primary full" disabled={!!busy} type="submit">{busy === "save" ? <><LoaderCircle className="spin" size={18} /> Salvataggio…</> : <><Database size={18} /> Salva offerta</>}</button>}
         </form>}

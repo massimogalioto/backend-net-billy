@@ -194,7 +194,15 @@ def extract_pdf(file_bytes: bytes, entities: dict[str, str], instruction: str | 
         )
     parsed = []
     for item in result:
-        if not isinstance(item, dict) or not isinstance(item.get("type"), str) or not isinstance(item.get("text"), str):
+        if (
+            not isinstance(item, dict)
+            or not isinstance(item.get("type"), str)
+            or "text" not in item
+            or not (
+                item.get("text") is None
+                or isinstance(item.get("text"), (str, int, float))
+            )
+        ):
             raise ScaleDownResponseError(
                 "Entità ScaleDown malformata", category="response_format",
                 status_code=response.status_code, duration_ms=_duration_ms(started_at),

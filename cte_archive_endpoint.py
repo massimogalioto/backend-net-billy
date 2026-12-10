@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from database_service import ConfigurationError, list_cte_offers, update_cte_offer
 from auth_service import CurrentUser, current_user
 from plan_service import UsageLimitError
+from economic_model import EconomicDetails
 
 router = APIRouter()
 
@@ -32,6 +33,10 @@ class CteOfferPatch(BaseModel):
     fixed_price_kwh: float | None = None
     spread_kwh: float | None = None
     monthly_fixed_cost: float | None = None
+    index_coefficient: float | None = None
+    loss_coefficient: float | None = None
+    additional_unit_cost: float | None = None
+    economic_details: dict | None = None
     min_power_kw: float | None = None
     max_power_kw: float | None = None
     valid_from: date | None = None
@@ -63,10 +68,25 @@ class CteOfferPatch(BaseModel):
             raise ValueError("Tariffa non riconosciuta: Fisso o Variabile")
         return values[value.strip().lower()]
 
-    @validator("fixed_price_kwh", "spread_kwh", "monthly_fixed_cost", "min_power_kw", "max_power_kw")
+    @validator("fixed_price_kwh", "spread_kwh", "monthly_fixed_cost", "min_power_kw", "max_power_kw",
+               "index_coefficient", "loss_coefficient", "additional_unit_cost")
     def number(cls, value):
         if value is not None and not math.isfinite(value):
             raise ValueError("Numero non valido")
+        return value
+
+    @validator("index_coefficient", "loss_coefficient")
+    def positive_coefficient(cls, value):
+        if value is not None and value <= 0:
+            raise ValueError("Coefficiente economico non valido")
+        return value
+
+    @validator("economic_details")
+    def economic_contract(cls, value):
+        if value is not None:
+            if not value:
+                raise ValueError("Un record verificato richiede economic_details versionato")
+            return EconomicDetails.model_validate(value).model_dump(mode="json")
         return value
 
     @validator("min_power_kw", "max_power_kw")
@@ -85,7 +105,7 @@ class CteOfferPatch(BaseModel):
 @router.patch("/cte-offers/{offer_id}")
 def edit_cte(offer_id: str, payload: CteOfferPatch, user: CurrentUser = Depends(current_user)):
     try:
-        if not update_cte_offer(offer_id, payload.dict(exclude_unset=True), tenant_id=user.tenant_id):
+        if not update_cte_offer(offer_id, payload.model_dump(exclude_unset=True), tenant_id=user.tenant_id):
             raise HTTPException(status_code=404, detail="CTE non trovata")
         return {"status": "updated", "id": offer_id}
     except ValueError as error:

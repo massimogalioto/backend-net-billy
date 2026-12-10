@@ -6,6 +6,7 @@ from storage_service import delete_pdf, upload_cte_pdf
 from auth_service import CurrentUser, current_user
 from plan_service import UsageLimitError, ensure_active_cte_capacity
 from cte_extraction import normalize_variable_spread
+from economic_model import EconomicDetails, normalize_structured_payload
 import logging
 import math
 import base64
@@ -27,6 +28,10 @@ class OffertaInput(BaseModel):
     prezzo_kwh: float | None = None
     spread: float | None = None
     costo_fisso: float | None = None
+    index_coefficient: float = 1
+    loss_coefficient: float = 1
+    additional_unit_cost: float = 0
+    economic_details: dict = Field(default_factory=dict)
     validita: str | None = None
     valid_from: str | None = None
     valid_until: str | None = None
@@ -49,6 +54,14 @@ class OffertaInput(BaseModel):
             values["validita"] = None
         return values
 
+    @root_validator(skip_on_failure=True)
+    def normalize_verified_economics(cls, values):
+        normalized = normalize_structured_payload(values)
+        for field in ("prezzo_kwh", "spread", "index_coefficient", "loss_coefficient",
+                      "additional_unit_cost", "economic_details"):
+            values[field] = normalized[field]
+        return values
+
     @validator("tipo_fornitura", pre=True)
     def normalize_supply_type(cls, value):
         normalized = str(value).strip().lower() if value is not None else ""
@@ -58,10 +71,23 @@ class OffertaInput(BaseModel):
             return "Gas"
         raise ValueError("Campo obbligatorio o non riconosciuto")
 
-    @validator("prezzo_kwh", "spread", "costo_fisso")
+    @validator("prezzo_kwh", "spread", "costo_fisso", "index_coefficient",
+               "loss_coefficient", "additional_unit_cost")
     def finite_economic_value(cls, value):
         if value is not None and not math.isfinite(value):
             raise ValueError("Valore economico non valido")
+        return value
+
+    @validator("index_coefficient", "loss_coefficient")
+    def positive_coefficient(cls, value):
+        if value <= 0:
+            raise ValueError("Coefficiente economico non valido")
+        return value
+
+    @validator("economic_details")
+    def validate_economic_details(cls, value):
+        if value:
+            EconomicDetails.model_validate(value)
         return value
 
     @validator("prezzo_kwh", always=True)
@@ -101,6 +127,32 @@ def _validated_offer(payload: dict | OffertaInput):
     except ValidationError as error:
         return _validation_error(payload, error)
 
+
+@router.post("/normalizza-offerta", summary="Valida e normalizza un'offerta CTE senza salvarla")
+def normalizza(payload: dict, user: CurrentUser = Depends(current_user)):
+    """Use the save contract for a side-effect-free economic preview.
+
+    The authenticated dependency intentionally remains in place: this endpoint is
+    part of the operator workflow, even though it neither reads nor writes tenant
+    data.
+    """
+    offerta = _validated_offer(payload)
+    if isinstance(offerta, JSONResponse):
+        return offerta
+    normalized = offerta.model_dump(exclude={"cte_pdf", "cte_retry_token"})
+    fixed_with_losses = None
+    if offerta.tariffa == "Fisso" and offerta.tipo_fornitura == "Luce" and offerta.prezzo_kwh is not None:
+        fixed_with_losses = offerta.prezzo_kwh * offerta.loss_coefficient
+    return {"offerta": normalized, "economic_preview": {
+        "fixed_price_with_losses": fixed_with_losses,
+        "archive_eligible": True,
+        "economically_verified": bool(offerta.economic_details) and
+            offerta.economic_details.get("review_status") in {"verified", "normalized"},
+        "comparison_eligible": bool(offerta.economic_details) and
+            offerta.economic_details.get("review_status") in {"verified", "normalized"} and
+            offerta.economic_details.get("dispatch", {}).get("mode") != "unknown",
+    }}
+
 @router.post("/salva-offerta", summary="Salva un'offerta CTE in PostgreSQL")
 def salva(payload: dict, user: CurrentUser = Depends(current_user)):
     offerta = _validated_offer(payload)
@@ -120,7 +172,7 @@ def salva_manuale(payload: dict, user: CurrentUser = Depends(current_user)):
 
 def _salva_validata(offerta: OffertaInput, tenant_id: str):
 
-    dati = offerta.dict(exclude={"cte_pdf", "cte_retry_token"})
+    dati = offerta.model_dump(exclude={"cte_pdf", "cte_retry_token"})
     if offerta.cte_retry_token:
         raise HTTPException(status_code=422, detail="Retry CTE non supportato: ripeti il salvataggio del PDF originale")
     try:

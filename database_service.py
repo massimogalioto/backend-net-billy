@@ -5,6 +5,7 @@ the comparison algorithm, keeping calculation code independent of persistence.
 """
 import os
 import math
+import json
 from decimal import Decimal
 from datetime import date
 from typing import Any
@@ -12,6 +13,7 @@ from urllib.parse import unquote, urlparse
 
 import psycopg
 from psycopg.rows import dict_row
+from economic_model import is_legacy_details, normalize_structured_payload
 
 
 class ConfigurationError(RuntimeError):
@@ -50,6 +52,12 @@ def _normalize_numeric(value: Any) -> Any:
     return float(value) if isinstance(value, Decimal) else value
 
 
+def _economic_details(value: Any) -> dict:
+    if isinstance(value, str):
+        return json.loads(value)
+    return value or {}
+
+
 def _offer_fields(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id_offerta": str(row["id"]),
@@ -61,6 +69,10 @@ def _offer_fields(row: dict[str, Any]) -> dict[str, Any]:
         "Prezzo fisso €/kWh": _normalize_numeric(row["fixed_price_kwh"]),
         "Spread €/kWh": _normalize_numeric(row["spread_kwh"]),
         "Costo fisso mensile": _normalize_numeric(row["monthly_fixed_cost"]) or 0,
+        "Index coefficient": _normalize_numeric(row.get("index_coefficient")) or 1,
+        "Loss coefficient": _normalize_numeric(row.get("loss_coefficient")) or 1,
+        "Additional unit cost": _normalize_numeric(row.get("additional_unit_cost")) or 0,
+        "Economic details": _economic_details(row.get("economic_details")),
         "valid_from": row["valid_from"],
         "valid_until": row["valid_until"],
         "Fonte CTE": row["source_cte"],
@@ -110,7 +122,8 @@ def list_cte_offers(customer_type: str | None = None, supply_type: str | None = 
     with _connection() as conn, conn.cursor() as cur:
         cur.execute(
             """SELECT id, supplier, offer_name, customer_type, supply_type, tariff_type,
-                      fixed_price_kwh, spread_kwh, monthly_fixed_cost,
+                       fixed_price_kwh, spread_kwh, monthly_fixed_cost,
+                       index_coefficient, loss_coefficient, additional_unit_cost, economic_details,
                       min_power_kw, max_power_kw, valid_from, valid_until,
                       notes, source_cte, pdf_filename, created_at,
                       (pdf_object_key IS NOT NULL AND pdf_object_key <> '') AS has_pdf
@@ -124,7 +137,8 @@ def list_cte_offers(customer_type: str | None = None, supply_type: str | None = 
              supply_type, supply_type),
         )
         return [{**{key: _normalize_numeric(value) for key, value in row.items()},
-                 "id": str(row["id"])} for row in cur.fetchall()]
+                  "economic_details": _economic_details(row.get("economic_details")),
+                  "id": str(row["id"])} for row in cur.fetchall()]
 
 
 def find_duplicate_cte_offer(dati: dict[str, Any], *, tenant_id: str | None = None) -> str | None:
@@ -145,13 +159,17 @@ def find_duplicate_cte_offer(dati: dict[str, Any], *, tenant_id: str | None = No
                  AND monthly_fixed_cost IS NOT DISTINCT FROM %s
                  AND min_power_kw IS NOT DISTINCT FROM %s
                  AND max_power_kw IS NOT DISTINCT FROM %s
+                  AND index_coefficient IS NOT DISTINCT FROM %s
+                  AND loss_coefficient IS NOT DISTINCT FROM %s
+                  AND additional_unit_cost IS NOT DISTINCT FROM %s
                ORDER BY created_at, id LIMIT 1""",
             (tenant_id, *(value.strip() if isinstance(value, str) else value
                           for value in (dati.get("fornitore"), dati.get("tipologia_cliente"),
                                         dati.get("tipo_fornitura"), dati.get("tariffa"))),
              dati.get("valid_until") or None, dati.get("prezzo_kwh"),
              dati.get("spread"), dati.get("costo_fisso"), dati.get("min_power_kw"),
-             dati.get("max_power_kw")),
+              dati.get("max_power_kw"), dati.get("index_coefficient", 1),
+              dati.get("loss_coefficient", 1), dati.get("additional_unit_cost", 0)),
         )
         row = cur.fetchone()
         return str(row["id"]) if row else None
@@ -168,13 +186,17 @@ def insert_offer(dati: dict[str, Any], pdf_metadata: dict[str, Any] | None = Non
         cur.execute(
             """INSERT INTO cte_offers
                (tenant_id, supplier, offer_name, customer_type, supply_type, tariff_type,
-                fixed_price_kwh, spread_kwh, monthly_fixed_cost, valid_from, valid_until, source_cte,
+                 fixed_price_kwh, spread_kwh, monthly_fixed_cost,
+                 index_coefficient, loss_coefficient, additional_unit_cost, economic_details,
+                 valid_from, valid_until, source_cte,
                 notes, min_power_kw, max_power_kw, pdf_object_key, pdf_filename, pdf_content_type, pdf_size_bytes)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                RETURNING id""",
             (tenant_id, dati.get("fornitore"), dati.get("nome_offerta"),
              dati.get("tipologia_cliente"), dati.get("tipo_fornitura"), dati.get("tariffa"),
-             dati.get("prezzo_kwh"), dati.get("spread"), dati.get("costo_fisso"), valid_from,
+              dati.get("prezzo_kwh"), dati.get("spread"), dati.get("costo_fisso"),
+              dati.get("index_coefficient", 1), dati.get("loss_coefficient", 1),
+              dati.get("additional_unit_cost", 0), json.dumps(dati.get("economic_details") or {}), valid_from,
              dati.get("valid_until") or None,
              dati.get("fonte_cte"), dati.get("notes") or dati.get("vincoli"), dati.get("min_power_kw"),
              dati.get("max_power_kw"), metadata.get("object_key"),
@@ -288,7 +310,6 @@ def get_pun_month_price(reference_date: date, *, completed_before: date | None =
         cur.execute(
             """SELECT SUM(value_eur_kwh * observation_count)
                           / NULLIF(SUM(observation_count), 0) AS prezzo_medio,
-                      AVG(COALESCE(disp, 0)) AS disp,
                       COUNT(*) AS days,
                       COUNT(*) FILTER (WHERE observation_count IS NULL
                           OR observation_count NOT IN (23, 24, 25)
@@ -308,7 +329,36 @@ def get_pun_month_price(reference_date: date, *, completed_before: date | None =
                 f"PUN {reference_date:%Y-%m}: {row['invalid_days']} giorni senza "
                 "observation_count valido o prezzo. Reimportare i giorni dal GME."
             )
-        return {"prezzo_medio": row["prezzo_medio"], "disp": row["disp"]}
+        return {"prezzo_medio": row["prezzo_medio"]}
+
+
+def get_pun_dispatch(reference_date: date) -> dict[str, Any] | None:
+    """Return the latest explicitly stored PUN dispatch valid on a date."""
+    with _connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT reference_date, disp
+               FROM market_prices
+               WHERE market = 'PUN'
+                 AND reference_date <= %s
+                 AND disp IS NOT NULL
+               ORDER BY reference_date DESC
+               LIMIT 1""",
+            (reference_date,),
+        )
+        return cur.fetchone()
+
+
+def update_pun_dispatch(reference_date: date, disp: Decimal) -> bool:
+    """Set dispatch on an existing real PUN row; never creates synthetic prices."""
+    with _connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """UPDATE market_prices
+               SET disp = %s, updated_at = NOW()
+               WHERE market = 'PUN' AND reference_date = %s
+               RETURNING reference_date""",
+            (disp, reference_date),
+        )
+        return cur.fetchone() is not None
 
 
 def get_psv_month_price(reference_date: date) -> dict[str, Any] | None:
@@ -317,6 +367,18 @@ def get_psv_month_price(reference_date: date) -> dict[str, Any] | None:
             """SELECT reference_date, value_eur_smc, disp
                FROM market_prices
                WHERE market = 'PSV' AND reference_date = %s""",
+            (reference_date.replace(day=1),),
+        )
+        return cur.fetchone()
+
+
+def get_psv_month_charge(reference_date: date) -> dict[str, Any] | None:
+    """Read CCR independently from the PSV index, preserving monthly storage."""
+    with _connection() as conn, conn.cursor() as cur:
+        cur.execute(
+            """SELECT reference_date, disp
+               FROM market_prices
+               WHERE market = 'PSV' AND reference_date = %s AND disp IS NOT NULL""",
             (reference_date.replace(day=1),),
         )
         return cur.fetchone()
@@ -341,7 +403,8 @@ def update_cte_offer(offer_id: str, changes: dict[str, Any], *, tenant_id: str |
     """Update only commercial columns, under the existing backend tenant."""
     allowed = {"supplier", "offer_name", "customer_type", "supply_type", "tariff_type",
                "fixed_price_kwh", "spread_kwh", "monthly_fixed_cost", "min_power_kw",
-               "max_power_kw", "valid_from", "valid_until", "notes", "source_cte"}
+               "max_power_kw", "valid_from", "valid_until", "notes", "source_cte",
+               "index_coefficient", "loss_coefficient", "additional_unit_cost", "economic_details"}
     if not changes or not changes.keys() <= allowed:
         raise ValueError("Nessun campo commerciale valido")
     tenant = tenant_id or default_tenant_id()
@@ -351,6 +414,24 @@ def update_cte_offer(offer_id: str, changes: dict[str, Any], *, tenant_id: str |
         if current is None:
             return False
         merged = {**current, **changes}
+        details = _economic_details(merged.get("economic_details"))
+        if details and ({"fixed_price_kwh", "spread_kwh", "index_coefficient", "loss_coefficient",
+                         "additional_unit_cost", "economic_details", "supply_type", "tariff_type"} & changes.keys()):
+            normalized = normalize_structured_payload({
+                "tipo_fornitura": merged.get("supply_type"), "tariffa": merged.get("tariff_type"),
+                "prezzo_kwh": merged.get("fixed_price_kwh"), "spread": merged.get("spread_kwh"),
+                "index_coefficient": merged.get("index_coefficient", 1),
+                "loss_coefficient": merged.get("loss_coefficient", 1),
+                "additional_unit_cost": merged.get("additional_unit_cost", 0),
+                "economic_details": details,
+            })
+            changes.update({"fixed_price_kwh": normalized["prezzo_kwh"],
+                            "spread_kwh": normalized["spread"],
+                            "index_coefficient": normalized["index_coefficient"],
+                            "loss_coefficient": normalized["loss_coefficient"],
+                            "additional_unit_cost": normalized["additional_unit_cost"],
+                            "economic_details": normalized["economic_details"]})
+            merged.update(changes)
         if str(merged.get("tariff_type") or "").strip().lower() == "fisso":
             fixed_price = merged.get("fixed_price_kwh")
             if (isinstance(fixed_price, bool) or
@@ -369,9 +450,11 @@ def update_cte_offer(offer_id: str, changes: dict[str, Any], *, tenant_id: str |
             known = {row["customer_type"] for row in cur.fetchall()} | {"Residenziale", "Business"}
             if changes["customer_type"] not in known:
                 raise ValueError("Tipologia cliente non riconosciuta")
+        values = [json.dumps(value) if field == "economic_details" else value
+                  for field, value in changes.items()]
         assignments = ", ".join(f"{field} = %s" for field in changes)
         cur.execute(f"UPDATE cte_offers SET {assignments} WHERE id = %s AND tenant_id = %s RETURNING id",
-                    (*changes.values(), offer_id, tenant))
+                    (*values, offer_id, tenant))
         return cur.fetchone() is not None
 
 

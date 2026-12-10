@@ -37,6 +37,47 @@ class BollettaExtractionTests(unittest.TestCase):
             "kwh_totali": 459.0, "mesi_bolletta": 2, "spesa_materia_energia": 105.09,
             "spesa_vendita_energia": 105.09, "quota_fissa_vendita": 8.34,
             "tipo_fornitura": "Luce", "tipologia_cliente": "Residenziale", "potenza_kw": 3.0,
+            "economic_scope": {
+                "status": "verified", "source": "bolletta_extraction_contract",
+                "sales_semantics": "variable_sales_amount_billed_period",
+                "sales_includes_fixed": False,
+                "sales_includes": {
+                    "imbalance": True, "dispatch": True,
+                    "capacity": True, "additional": True,
+                },
+                "losses": {
+                    "status": "billing_sales_amount",
+                    "coefficient_source": "approved_conventional_policy",
+                },
+            },
+        })
+
+    def test_electricity_scope_is_generated_from_extracted_fields(self):
+        result = self.extract(entities(
+            kwh_totali="500", mesi_bolletta="2", spesa_vendita_energia="120",
+            quota_fissa_vendita="15", periodicita_quota_fissa="Mensile",
+            tipo_fornitura="Energia elettrica", tipologia_cliente="Domestico",
+        ))
+        self.assertEqual(result["economic_scope"]["status"], "verified")
+        self.assertFalse(result["economic_scope"]["sales_includes_fixed"])
+
+    def test_ambiguous_fixed_fee_does_not_generate_verified_scope(self):
+        result = self.extract(entities(
+            kwh_totali="500", mesi_bolletta="2", spesa_vendita_energia="120",
+            quota_fissa_vendita="15", tipo_fornitura="Energia elettrica",
+            tipologia_cliente="Domestico",
+        ), expected_calls=2)
+        self.assertIsNone(result["quota_fissa_vendita"])
+        self.assertIsNone(result["economic_scope"])
+
+    def test_gas_scope_is_not_applicable_to_electric_policy(self):
+        result = self.extract(entities(
+            kwh_totali="100", mesi_bolletta="1", spesa_vendita_energia="40",
+            quota_fissa_vendita="10", periodicita_quota_fissa="Mensile",
+            tipo_fornitura="Gas naturale", tipologia_cliente="Domestico",
+        ))
+        self.assertEqual(result["economic_scope"], {
+            "status": "not_applicable", "reason": "gas_methodology",
         })
 
     def test_gas_bill_period_total_and_annual_fixed_cost_are_normalized(self):

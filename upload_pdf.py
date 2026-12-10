@@ -77,6 +77,8 @@ async def upload_bolletta(
                 "potenza_kw": dati.get("potenza_kw"),
                 "data_riferimento": data_oggi_iso(),
             }
+            if dati.get("economic_scope") is not None:
+                comparison_input["economic_scope"] = dati["economic_scope"]
             offerte = confronta_offerte(comparison_input, tenant_id=user.tenant_id)
             if offerte:
                 slot.record_success(dati.get("tipo_fornitura"))

@@ -195,6 +195,43 @@ def _normalize_entities(entities: list[dict]) -> tuple[dict, list[tuple[str, str
         _validation_error(error, getattr(entities, "duration_ms", None))
 
 
+def _economic_scope(values: dict) -> dict | None:
+    """Describe the economic perimeter guaranteed by the bill contract.
+
+    ``spesa_vendita_energia`` is the variable sales amount for the billed
+    period.  The extraction prompt explicitly excludes the sales fixed fee,
+    network charges and taxes; the fixed sales amount is returned separately
+    and already normalized to a monthly value.  The sales amount remains the
+    bill-side aggregate used by the approved conventional comparison policy,
+    so documentary regulated components are treated as included in that
+    aggregate and are not added a second time.
+
+    This is deliberately derived only from the extraction contract.  Missing
+    fields or an ambiguous fixed-fee periodicity do not produce ``verified``.
+    """
+    if values.get("tipo_fornitura") != "Luce":
+        return {"status": "not_applicable", "reason": "gas_methodology"}
+    required = ("kwh_totali", "mesi_bolletta", "spesa_vendita_energia", "quota_fissa_vendita")
+    if any(values.get(field) is None for field in required):
+        return None
+    return {
+        "status": "verified",
+        "source": "bolletta_extraction_contract",
+        "sales_semantics": "variable_sales_amount_billed_period",
+        "sales_includes_fixed": False,
+        "sales_includes": {
+            "imbalance": True,
+            "dispatch": True,
+            "capacity": True,
+            "additional": True,
+        },
+        "losses": {
+            "status": "billing_sales_amount",
+            "coefficient_source": "approved_conventional_policy",
+        },
+    }
+
+
 def _fallback_entities(missing: list[str]) -> dict[str, str]:
     requested = {field: BOLLETTA_ENTITIES[field] for field in missing}
     if "quota_fissa_vendita" in missing:
@@ -213,6 +250,7 @@ def extract_bolletta(file_bytes: bytes) -> dict:
         error.diagnostic_id = diagnostic_id
         raise
     first = BollettaExtractionResult(first_values, diagnostic_id)
+    first["economic_scope"] = _economic_scope(first)
     missing = [field for field in _REQUIRED_FIELDS if first.get(field) is None]
     code = (
         "EMPTY_ENTITIES" if not raw_first else
@@ -259,6 +297,7 @@ def extract_bolletta(file_bytes: bytes) -> dict:
             first[field] = second[field]
     if first.get("spesa_materia_energia") is None and first.get("spesa_vendita_energia") is not None:
         first["spesa_materia_energia"] = first["spesa_vendita_energia"]
+    first["economic_scope"] = _economic_scope(first)
     remaining = [field for field in _REQUIRED_FIELDS if first.get(field) is None]
     code = (
         "EMPTY_ENTITIES" if not raw_second else

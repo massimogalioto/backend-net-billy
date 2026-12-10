@@ -1,8 +1,10 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Item, runBatch, saveManualCorrection, selectPdfs, ValidationError } from "./cte-batch";
+import { Item, normalizeOffer, runBatch, saveManualCorrection, selectPdfs, ValidationError } from "./cte-batch";
 import { CheckCircle2, FileText, FolderOpen, LoaderCircle, RotateCcw, UploadCloud } from "lucide-react";
+import EconomicVerification from "./components/EconomicVerification";
+import type { Offerta } from "./lib/types";
 
 // baseUrl must point to an authenticated same-origin server proxy, never carry API keys.
 export default function CaricamentoMassivoCTE({ baseUrl = "/api/service", onRunningChange }: { baseUrl?: string; onRunningChange?: (running: boolean) => void }) {
@@ -56,6 +58,15 @@ export default function CaricamentoMassivoCTE({ baseUrl = "/api/service", onRunn
       } else setFieldErrors(["_form"]);
     } finally { setManualBusy(false); }
   }
+  async function previewCorrection() {
+    if (manualBusy) return;
+    setManualBusy(true); setFieldErrors([]);
+    try {
+      const result = await normalizeOffer(baseUrl.replace(/\/$/, ""), draft) as { offerta: Offerta; economic_preview: NonNullable<Offerta["economic_preview"]> };
+      setDraft({ ...result.offerta, economic_preview: result.economic_preview });
+    } catch { setFieldErrors(["_form"]); }
+    finally { setManualBusy(false); }
+  }
   const correctionFields: { key: string; label: string; options?: string[]; type?: string }[] = [
     { key: "notes", label: "Dettagli contrattuali", type: "textarea" },
     { key: "fornitore", label: "Fornitore" }, { key: "nome_offerta", label: "Nome offerta" },
@@ -81,7 +92,7 @@ export default function CaricamentoMassivoCTE({ baseUrl = "/api/service", onRunn
       <span className="file-row-icon">{item.success ? <CheckCircle2 size={20} /> : <FileText size={20} />}</span><div className="file-row-name"><strong>{item.file.webkitRelativePath || item.filename}</strong><small>Documento {index + 1} di {items.length}{item.airtable_id ? ` · ${item.airtable_id}` : ""}</small>{item.error && <p className="file-error" role="alert">{item.error}</p>}</div><span className="status-badge" data-state={item.status}>{(item.status === "ELABORAZIONE" || item.status === "SALVATAGGIO") && <LoaderCircle size={12} className="spin" />}{item.status}</span>{item.status === "ERRORE" && item.correctable && item.output_ai && <button className="button outline" type="button" disabled={running} onClick={() => openCorrection(item)}>Correggi</button>}
     </li>)}</ul></>}
     {!running && items.length > 0 && finished === items.length && <div className={`alert ${errors ? "" : "success"}`} role="status">Totale: {items.length} — Completate: {completed} — Errori: {errors}</div>}
-    {editing && <div style={{ position: "fixed", inset: 0, zIndex: 50, overflowY: "auto", padding: "5vw", background: "rgba(0,0,0,.65)" }}><div className="panel" role="dialog" aria-modal="true" aria-label="Correggi dati CTE"><h3>Correggi e salva CTE</h3><form onSubmit={saveCorrection}><div className="form-grid">{correctionFields.map(field => <label key={field.key}>{field.label}{fieldErrors.includes(field.key) && <span className="required"> *</span>}{field.options ? <select required value={String(draft[field.key] ?? "")} onChange={event => setDraft(current => ({ ...current, [field.key]: event.target.value }))}><option value="">Seleziona…</option>{field.options.map(option => <option key={option}>{option}</option>)}</select> : <input type={field.type ?? "text"} step={field.type === "number" ? "any" : undefined} value={String(draft[field.key] ?? "")} onChange={event => setDraft(current => ({ ...current, [field.key]: field.type === "number" ? (event.target.value === "" ? null : Number(event.target.value)) : (event.target.value || null) }))} />}</label>)}</div>{fieldErrors.length > 0 && <p className="file-error" role="alert">Correggi i campi evidenziati e riprova.</p>}<div className="batch-toolbar"><button className="button outline" type="button" disabled={manualBusy} onClick={() => setEditing(null)}>Annulla</button><button className="button primary" disabled={manualBusy} type="submit">{manualBusy ? "Salvataggio…" : "Salva correzioni"}</button></div></form></div></div>}
+    {editing && <div style={{ position: "fixed", inset: 0, zIndex: 50, overflowY: "auto", padding: "5vw", background: "rgba(0,0,0,.65)" }}><div className="panel" role="dialog" aria-modal="true" aria-label="Correggi dati CTE"><h3>Correggi e salva CTE</h3><form onSubmit={saveCorrection}><div className="form-grid">{correctionFields.map(field => <label key={field.key}>{field.label}{fieldErrors.includes(field.key) && <span className="required"> *</span>}{field.options ? <select required value={String(draft[field.key] ?? "")} onChange={event => setDraft(current => ({ ...current, [field.key]: event.target.value }))}><option value="">Seleziona…</option>{field.options.map(option => <option key={option}>{option}</option>)}</select> : <input type={field.type ?? "text"} step={field.type === "number" ? "any" : undefined} value={String(draft[field.key] ?? "")} onChange={event => setDraft(current => ({ ...current, [field.key]: field.type === "number" ? (event.target.value === "" ? null : Number(event.target.value)) : (event.target.value || null) }))} />}</label>)}</div>{Boolean(draft.economic_details) && <EconomicVerification offer={draft as unknown as Offerta} onChange={offer => setDraft(offer)} onPreview={() => void previewCorrection()} busy={manualBusy} />}{fieldErrors.length > 0 && <p className="file-error" role="alert">Correggi i campi evidenziati e riprova.</p>}<div className="batch-toolbar"><button className="button outline" type="button" disabled={manualBusy} onClick={() => setEditing(null)}>Annulla</button><button className="button primary" disabled={manualBusy} type="submit">{manualBusy ? "Salvataggio…" : "Salva correzioni"}</button></div></form></div></div>}
     <p className="form-note">La fonte CTE viene impostata con il nome originale del file. Mantieni aperta questa pagina durante l’elaborazione.</p>
   </section>;
 }

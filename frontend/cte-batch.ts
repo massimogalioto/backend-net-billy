@@ -55,6 +55,12 @@ export async function saveManualCorrection(item: Item, baseUrl: string, correcte
   });
 }
 
+export async function normalizeOffer(baseUrl: string, offer: Record<string, unknown>) {
+  return request(`${baseUrl}/normalizza-offerta`, {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(offer),
+  });
+}
+
 // Only MAX_CONCURRENT workers are started, each handling extraction AND saving.
 export async function runBatch(items: Item[], baseUrl: string, update: (id: number, patch: Partial<Item>) => void) {
   let next = 0;

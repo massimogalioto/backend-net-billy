@@ -116,6 +116,9 @@ class BillPipelineTests(unittest.TestCase):
             result = asyncio.run(upload_pdf.upload_bolletta(file, USER))
         self.assertEqual(provider.call_count, 2)
         compare.assert_called_once()
+        comparison_bill = compare.call_args.args[0]
+        self.assertEqual(comparison_bill["economic_scope"]["status"], "verified")
+        self.assertFalse(comparison_bill["economic_scope"]["sales_includes_fixed"])
         slot.record_success.assert_called_once_with("Luce")
         self.assertEqual(result["bolletta"]["quota_fissa_vendita"], 2.53)
 
