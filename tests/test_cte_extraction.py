@@ -123,6 +123,36 @@ class CteExtractionTests(unittest.TestCase):
         self.assertEqual(result["tariffa"], "Non determinabile")
         self.assertEqual(result["fatturazione"], "Non indicata")
 
+    def test_missing_dispatch_text_is_not_classified_as_explicit(self):
+        result = self.extract(entities(
+            tipo_fornitura="Gas", tariffa="Prezzo fisso",
+            prezzo_energia_iniziale="0,7263", unita_prezzo_energia="EUR/Smc",
+            dispacciamento_importo="Non determinabile",
+            dispacciamento_stato="Non specificato",
+        ))
+        self.assertEqual(result["economic_details"]["dispatch"]["mode"], "not_applicable")
+        self.assertIsNone(result["economic_details"]["dispatch"]["value"])
+
+    def test_dispatch_regulatory_reference_and_numeric_value_keep_distinct_modes(self):
+        regulatory = self.extract(entities(
+            tipo_fornitura="Luce", tariffa="Prezzo fisso",
+            prezzo_energia_iniziale="0,20", unita_prezzo_energia="EUR/kWh",
+            dispacciamento_importo="Non specificato",
+            dispacciamento_stato="Separato regolatorio",
+            dispacciamento_riferimento_arera="CDISPD",
+        ))
+        self.assertEqual(regulatory["economic_details"]["dispatch"]["mode"], "regulated")
+        self.assertIsNone(regulatory["economic_details"]["dispatch"]["value"])
+
+        explicit = self.extract(entities(
+            tipo_fornitura="Luce", tariffa="Prezzo fisso",
+            prezzo_energia_iniziale="0,20", unita_prezzo_energia="EUR/kWh",
+            dispacciamento_importo="0,007", dispacciamento_unita="EUR/kWh",
+            dispacciamento_stato="Separato con importo",
+        ))
+        self.assertEqual(explicit["economic_details"]["dispatch"]["mode"], "explicit")
+        self.assertEqual(explicit["economic_details"]["dispatch"]["value"], "0.007")
+
 
 if __name__ == "__main__":
     unittest.main()

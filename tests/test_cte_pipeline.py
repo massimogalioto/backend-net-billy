@@ -15,6 +15,10 @@ from fastapi import HTTPException
 import cte_pipeline as pipeline
 os.environ.setdefault("OPENAI_API_KEY", "test-key")
 import upload_pdf
+import cte_extraction
+from scaledown_provider import ScaleDownEntities
+import salva_offerta_endpoint
+from salva_offerta_endpoint import _validated_offer
 
 PDF = b"%PDF-1.7 original-pdf-bytes"
 
@@ -119,6 +123,59 @@ class PipelineTests(unittest.TestCase):
                 await asyncio.gather(*(upload_pdf.upload_cte_pdf(item, "user") for item in files))
         asyncio.run(exercise())
         self.assertEqual(peak, 2)
+
+    def test_real_upload_route_accepts_missing_regulated_dispatch_for_single_and_batch(self):
+        def entity(kind, value):
+            return {"type": kind, "text": value, "confidence": 0.99}
+
+        responses = [
+            ScaleDownEntities([
+                entity("tipo_fornitura", "Gas"), entity("tipologia_cliente", "Domestico"),
+                entity("tariffa", "Prezzo fisso"), entity("fornitore", "Enel Energia"),
+                entity("nome_offerta", "Flash Gas"),
+                entity("prezzo_energia_iniziale", "0,7263"), entity("unita_prezzo_energia", "EUR/Smc"),
+                entity("dispacciamento_importo", "Non determinabile"),
+                entity("dispacciamento_stato", "Non specificato"),
+            ], 10),
+            ScaleDownEntities([
+                entity("tipo_fornitura", "Luce"), entity("tipologia_cliente", "Domestico"),
+                entity("tariffa", "Prezzo fisso"), entity("fornitore", "Enel Energia"),
+                entity("nome_offerta", "Flex Luce"),
+                entity("prezzo_energia_iniziale", "0,20"), entity("unita_prezzo_energia", "EUR/kWh"),
+                entity("dispacciamento_importo", "Non specificato"),
+                entity("dispacciamento_stato", "Separato regolatorio"),
+                entity("dispacciamento_riferimento_arera", "CDISPD"),
+            ], 10),
+        ]
+
+        async def exercise():
+            with patch.dict(os.environ, {"NET_BILLY_CTE_EXTRACTION_PROFILE": "candidate_v2"}), \
+                 patch.object(cte_extraction, "extract_pdf", side_effect=responses), \
+                 patch.object(upload_pdf, "cte_slots", asyncio.Semaphore(2)):
+                results = await asyncio.gather(
+                    upload_pdf.upload_cte_pdf(
+                        types.SimpleNamespace(filename="gas.pdf", file=io.BytesIO(PDF)), "test-user"
+                    ),
+                    upload_pdf.upload_cte_pdf(
+                        types.SimpleNamespace(filename="luce.pdf", file=io.BytesIO(PDF)), "test-user"
+                    ),
+                )
+            for result in results:
+                self.assertIn("output_ai", result)
+                self.assertNotIn("error", result)
+                self.assertIsNotNone(_validated_offer(result["output_ai"]))
+                with patch.object(salva_offerta_endpoint, "_salva_validata", return_value={"saved": True}):
+                    saved = salva_offerta_endpoint.salva(
+                        result["output_ai"], types.SimpleNamespace(tenant_id="test-tenant")
+                    )
+                    if hasattr(saved, "body"):
+                        self.fail(saved.body.decode())
+                    self.assertEqual(saved, {"saved": True})
+            return results
+
+        results = asyncio.run(exercise())
+        modes = [result["output_ai"]["economic_details"]["dispatch"]["mode"] for result in results]
+        self.assertEqual(modes, ["not_applicable", "regulated"])
 
 
 if __name__ == "__main__":

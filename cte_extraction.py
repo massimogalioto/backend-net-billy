@@ -235,12 +235,19 @@ def _scope(value, has_price):
 
 
 def _dispatch_mode(data):
+    # Dispatch is an electricity-only component.  Gas offers must not be
+    # blocked by a missing electric dispatch value.
+    if data.get("tipo_fornitura") == "Gas":
+        return "not_applicable"
     text = (_text(data.get("dispacciamento_stato")) or "").casefold()
     if "inclus" in text:
         return "included"
     if "non applic" in text:
         return "not_applicable"
-    if _text(data.get("dispacciamento_importo")) or "importo" in text:
+    # Only a successfully parsed numeric amount is explicit.  Provider
+    # placeholders such as "Non specificato", "Non determinabile", null-like
+    # strings, and a bare regulatory label are documentary states, not values.
+    if _economic_value(data.get("dispacciamento_importo"), data.get("dispacciamento_unita"), "Luce") is not None:
         return "explicit"
     if _text(data.get("dispacciamento_riferimento_arera")) or "regol" in text:
         return "regulated"
