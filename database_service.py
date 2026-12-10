@@ -54,7 +54,15 @@ def _normalize_numeric(value: Any) -> Any:
 
 def _economic_details(value: Any) -> dict:
     if isinstance(value, str):
-        return json.loads(value)
+        try:
+            parsed = json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            # Legacy rows must remain visible in the archive even when their
+            # optional economic JSON is absent or malformed.  Do not invent
+            # economics: an empty object is the existing legacy-unverified
+            # marker and keeps the row out of comparison until reviewed.
+            return {}
+        return parsed if isinstance(parsed, dict) else {}
     return value or {}
 
 

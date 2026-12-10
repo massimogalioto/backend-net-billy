@@ -74,6 +74,12 @@ class ArchiveTests(unittest.TestCase):
             self.assertNotIn("tenant_id", row)
             self.assertNotIn("pdf_object_key", row)
 
+    def test_malformed_legacy_economic_details_do_not_hide_archive(self):
+        self.conn.execute("UPDATE cte_offers SET economic_details = 'not-json' WHERE id = 'future'")
+        rows = database.list_cte_offers()
+        future = next(row for row in rows if row["id"] == "future")
+        self.assertEqual(future["economic_details"], {})
+
     def test_future_start_is_not_an_extra_archive_filter(self):
         self.conn.execute("UPDATE cte_offers SET valid_from = '2027-01-01' WHERE id = 'future'")
         self.assertIn("future", {row["id"] for row in database.list_cte_offers()})
