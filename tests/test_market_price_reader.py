@@ -23,7 +23,7 @@ class ReaderTests(unittest.TestCase):
 
     def test_psv_current_month_keeps_ccr_separate(self):
         with patch.object(service, "get_psv_month_price", return_value={"value_eur_smc": Decimal("0.800"), "disp": Decimal("0.035")}) as read:
-            self.assertEqual(service.get_prezzo_mercato("Gas", "2026-10-06"), {"prezzo_medio": 0.8, "disp": 0.035})
+            self.assertEqual(service.get_prezzo_mercato("Gas", "2026-10-06"), {"prezzo_medio": 0.8})
         read.assert_called_once_with(MONTH)
 
     def test_psv_fallback_only_previous_month(self):
@@ -41,7 +41,7 @@ class ReaderTests(unittest.TestCase):
         for rows, dates in (([{"prezzo_medio": Decimal("0.15"), "disp": Decimal("0.02")}], [MONTH]),
                             ([None, {"prezzo_medio": Decimal("0.15"), "disp": Decimal("0.02")}], [MONTH, PREVIOUS])):
             with patch.object(service, "get_pun_month_price", side_effect=rows) as read:
-                self.assertEqual(service.get_prezzo_mercato("Luce", "2026-10-06"), {"prezzo_medio": 0.15, "disp": 0.02})
+                self.assertEqual(service.get_prezzo_mercato("Luce", "2026-10-06"), {"prezzo_medio": 0.15})
                 self.assertEqual([call.args[0] for call in read.call_args_list], dates)
 
     def test_pun_missing_and_year_boundary(self):
@@ -55,8 +55,35 @@ class ReaderTests(unittest.TestCase):
         bill = dict(kwh_totali=100, mesi_bolletta=1, spesa_vendita_energia=100,
                     quota_fissa_vendita=10, tipo_fornitura="Gas", tipologia_cliente="Residenziale", data_riferimento="2026-10-06")
         offer = {"fields": {"Tipo tariffa": "Variabile", "Spread €/kWh": 0.01, "Costo fisso mensile": 12}}
-        with patch.object(confronto, "get_offerte", return_value=[offer]), patch.object(service, "get_psv_month_price", return_value={"value_eur_smc": Decimal("0.8"), "disp": Decimal("0.035")}):
+        with patch.object(confronto, "get_offerte", return_value=[offer]), patch.object(service, "get_psv_month_price", return_value={"value_eur_smc": Decimal("0.8"), "disp": Decimal("0.035")}), patch.object(service, "get_psv_month_charge", return_value={"reference_date": MONTH, "disp": Decimal("0.035")}):
             self.assertEqual(confronto.confronta_offerte(bill)[0]["totale_simulato"], 96.5)
+
+    def test_pun_dispatch_is_independent_temporal_and_preserves_explicit_zero(self):
+        for value in (Decimal("0"), Decimal("0.012")):
+            with self.subTest(value=value), patch.object(service, "get_pun_dispatch", return_value={
+                    "reference_date": date(2025, 12, 31), "disp": value}) as read:
+                result = service.get_corrispettivo_centralizzato("Luce", "2026-01-02")
+                self.assertEqual(result, {"valore": float(value), "data_riferimento": date(2025, 12, 31)})
+                read.assert_called_once_with(date(2026, 1, 2))
+
+    def test_missing_or_null_dispatch_is_not_silently_zero(self):
+        for row in ({"reference_date": date(2025, 12, 31)},
+                    {"reference_date": date(2025, 12, 31), "disp": None}):
+            with self.subTest(row=row), patch.object(service, "get_pun_dispatch", return_value=row):
+                with self.assertRaisesRegex(service.MarketPriceError, "dispacciamento PUN non disponibile"):
+                    service.get_corrispettivo_centralizzato("Luce", "2026-01-02")
+
+    def test_fixed_gas_can_read_ccr_without_psv_index(self):
+        with patch.object(service, "get_psv_month_charge", side_effect=[None, {
+                "reference_date": PREVIOUS, "disp": Decimal("0.035")}]) as read:
+            result = service.get_corrispettivo_centralizzato("Gas", "2026-10-06")
+        self.assertEqual(result["valore"], .035)
+        self.assertEqual([call.args[0] for call in read.call_args_list], [MONTH, PREVIOUS])
+
+    def test_missing_ccr_is_not_silently_zero(self):
+        with patch.object(service, "get_psv_month_charge", return_value=None):
+            with self.assertRaisesRegex(service.MarketPriceError, "CCR PSV non disponibile"):
+                service.get_corrispettivo_centralizzato("Gas", "2026-10-06")
 
 
 class RepositoryTests(unittest.TestCase):
@@ -90,6 +117,18 @@ class RepositoryTests(unittest.TestCase):
             self.assertNotIn("AVG(value_eur_kwh)", sql)
             self.assertIn("market = 'PUN'", sql)
             self.assertEqual(params, (MONTH, MONTH, date(2026, 10, 6)))
+
+    def test_pun_dispatch_query_excludes_future_and_null_values(self):
+        connection, cursor = self.cursor()
+        cursor.fetchone.return_value = {"reference_date": date(2025, 12, 31), "disp": Decimal("0")}
+        with patch.object(database, "_connection", return_value=connection):
+            self.assertEqual(database.get_pun_dispatch(date(2026, 1, 2))["disp"], 0)
+        sql, params = cursor.execute.call_args.args
+        self.assertIn("reference_date <= %s", sql)
+        self.assertIn("disp IS NOT NULL", sql)
+        self.assertIn("ORDER BY reference_date DESC", sql)
+        self.assertNotIn("COALESCE", sql)
+        self.assertEqual(params, (date(2026, 1, 2),))
 
 
 class EndpointTests(unittest.TestCase):

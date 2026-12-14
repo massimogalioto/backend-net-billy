@@ -4,7 +4,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Callable
 
 from database_service import (upsert_market_price, get_pun_month_price, database_fingerprint,
-                              get_psv_month_price, PunDataError)
+                              get_psv_month_price, get_pun_dispatch,
+                              get_psv_month_charge, PunDataError)
 
 
 class MarketPriceError(RuntimeError):
@@ -45,8 +46,29 @@ def get_prezzo_mercato(tipo_fornitura: str, data_str: str) -> dict[str, float]:
         raise MarketPriceError(f"Tipo fornitura non supportato: {tipo_fornitura}")
     if price is None:
         raise MarketPriceError("Prezzo di mercato privo del valore richiesto")
-    # disp is returned separately: the comparison adds it once for variable offers.
-    return {"prezzo_medio": float(price), "disp": float(row["disp"] or 0)}
+    return {"prezzo_medio": float(price)}
+
+
+def get_corrispettivo_centralizzato(tipo_fornitura: str, data_str: str) -> dict[str, Any]:
+    """Read dispatch/CCR without requiring a usable market index."""
+    comparison_date = date.fromisoformat(data_str)
+    reference_month = comparison_date.replace(day=1)
+    if tipo_fornitura.strip().lower() == "luce":
+        row = get_pun_dispatch(comparison_date)
+        label = "dispacciamento PUN"
+    elif tipo_fornitura.strip().lower() == "gas":
+        row = get_psv_month_charge(reference_month)
+        if row is None:
+            row = get_psv_month_charge(previous_month(reference_month))
+        label = "CCR PSV"
+    else:
+        raise MarketPriceError(f"Tipo fornitura non supportato: {tipo_fornitura}")
+    if row is None or row.get("disp") is None:
+        raise MarketPriceError(f"{label} non disponibile alla data {comparison_date.isoformat()}")
+    value = Decimal(str(row["disp"]))
+    if not value.is_finite():
+        raise MarketPriceError(f"{label} non valido")
+    return {"valore": float(value), "data_riferimento": row["reference_date"]}
 
 
 def eur_mwh_to_eur_kwh(value_eur_mwh: Decimal) -> Decimal:

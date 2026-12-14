@@ -64,13 +64,16 @@ class WeightedPunTests(unittest.TestCase):
     def add(self, day, price, count, disp=0.02):
         self.conn.execute("INSERT INTO market_prices VALUES ('PUN', ?, ?, ?, ?)", (day, price, disp, count))
 
-    def test_weights_23_24_25_observations_and_preserves_disp(self):
+    def test_weights_23_24_25_observations_and_reads_dispatch_separately(self):
         for day, price, count in (("2026-10-01", 0.1, 23), ("2026-10-02", 0.2, 24), ("2026-10-03", 0.3, 25)):
             self.add(day, price, count)
         result = service.get_prezzo_mercato("Luce", "2026-10-06")
+        self.assertEqual(set(result), {"prezzo_medio"})
         self.assertAlmostEqual(result["prezzo_medio"], (0.1 * 23 + 0.2 * 24 + 0.3 * 25) / 72)
         self.assertNotAlmostEqual(result["prezzo_medio"], 0.2)
-        self.assertAlmostEqual(result["disp"], 0.02)
+        charge = service.get_corrispettivo_centralizzato("Luce", "2026-10-06")
+        self.assertAlmostEqual(charge["valore"], 0.02)
+        self.assertEqual(str(charge["data_riferimento"]), "2026-10-03")
 
     def test_excludes_comparison_day_and_future_days(self):
         self.add("2026-10-05", 0.15, 24)
