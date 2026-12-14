@@ -259,26 +259,12 @@ def _economic_contract(data, *, candidate_mode: bool = False):
     original = _economic_value(data["prezzo_energia_iniziale"], data["unita_prezzo_energia"], supply)
     scope = _scope(data.get("prezzo_perimetro"), original is not None)
     documentary_coefficient = _positive_number(data.get("coefficiente_perdite"))
-    coefficient = documentary_coefficient
-    if supply == "Gas":
-        coefficient = 1.0
-        classification = None
-    elif tariff != "Fisso":
-        # Variable electricity represents losses through the documented index
-        # and spread coefficients, not through the fixed-price classification.
-        coefficient = 1.0
-        classification = None
-    else:
+    coefficient = float(LOW_VOLTAGE_LOSS_COEFFICIENT) if supply == "Luce" else 1.0
+    classification = None
+    if supply != "Gas" and tariff == "Fisso":
         indication = _text(data.get("perdite_indicazione"))
         classification = classify_fixed_electricity(
             indication=indication, label=_text(data.get("denominazione_prezzo")), scope=scope)
-        if candidate_mode and "bassa tensione" in (_text(data.get("livello_tensione")) or "").casefold():
-            # The approved BT convention is authoritative for the calculation;
-            # keep the provider value only as documentary metadata.
-            coefficient = float(LOW_VOLTAGE_LOSS_COEFFICIENT)
-        elif coefficient is None and "bassa tensione" in (_text(data.get("livello_tensione")) or "").casefold():
-            coefficient = 1.10
-        coefficient = coefficient or 1.0
 
     pure_spread = _economic_value(data.get("spread"), data.get("unita_spread"), supply)
     spread_coefficient = _positive_number(data.get("coefficiente_spread")) or 1.0

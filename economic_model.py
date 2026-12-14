@@ -410,15 +410,16 @@ def monthly_comparison(*, unit_price, consumption, months, offer_fixed_cost,
 def normalize_structured_payload(payload: dict) -> dict:
     """Recompute normalized legacy fields from versioned documentary details."""
     result = dict(payload)
+    supply, tariff = result.get("tipo_fornitura"), result.get("tariffa")
+    loss_coefficient = LOW_VOLTAGE_LOSS_COEFFICIENT if supply == "Luce" else Decimal("1.00")
+    result["loss_coefficient"] = float(loss_coefficient)
     raw_details = result.get("economic_details")
     if is_legacy_details(raw_details):
         result.setdefault("index_coefficient", 1)
-        result.setdefault("loss_coefficient", 1)
         result.setdefault("additional_unit_cost", 0)
         result["economic_details"] = legacy_economic_details()
         return result
     details = EconomicDetails.model_validate(raw_details)
-    supply, tariff = result.get("tipo_fornitura"), result.get("tariffa")
     expected_unit = "kwh" if supply == "Luce" else "smc"
     for field, unit in (("prezzo originale", details.original_price.unit),
                         ("spread", details.spread.unit),
@@ -429,9 +430,6 @@ def normalize_structured_payload(payload: dict) -> dict:
         index = details.reference_index.casefold()
         if (supply == "Luce" and "pun" not in index) or (supply == "Gas" and "psv" not in index):
             raise ValueError("Indice di mercato incoerente con la commodity")
-    loss_coefficient = decimal_value(result.get("loss_coefficient", 1), field="coefficiente perdite")
-    if supply == "Gas":
-        loss_coefficient = Decimal("1")
     if tariff == "Fisso" and details.original_price.value is not None:
         if supply == "Luce":
             classification = details.loss_classification or "ambiguo"
@@ -442,7 +440,6 @@ def normalize_structured_payload(payload: dict) -> dict:
     if tariff == "Variabile" and details.spread.normalized is not None:
         result["spread"] = float(decimal_value(details.spread.normalized, field="spread normalizzato"))
     result["index_coefficient"] = float(decimal_value(result.get("index_coefficient", 1), field="coefficiente indice"))
-    result["loss_coefficient"] = float(loss_coefficient)
     result["additional_unit_cost"] = float(decimal_value(result.get("additional_unit_cost", 0), field="altri costi unitari"))
     result["economic_details"] = details.model_dump(mode="json")
     return result
