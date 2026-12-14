@@ -59,7 +59,8 @@ class EconomicSymmetryTests(unittest.TestCase):
             "Additional unit cost": 0, "Economic details": candidate_details().model_dump(mode="json"),
         }}
         with patch.dict(os.environ, {"NET_BILLY_CTE_EXTRACTION_PROFILE": "candidate_v2"}), \
-             patch.object(confronto, "get_offerte", return_value=[offer]):
+             patch.object(confronto, "get_offerte", return_value=[offer]), \
+             patch.object(confronto, "get_prezzo_mercato", return_value={"prezzo_medio": 0.120}):
             result = confronto.confronta_offerte(bill)[0]
         self.assertEqual(result["totale_periodo_simulato"], 150)
         self.assertEqual(result["risparmio_periodo"], 0)
@@ -92,10 +93,11 @@ class EconomicSymmetryTests(unittest.TestCase):
             "Additional unit cost": 0, "Economic details": candidate_details().model_dump(mode="json"),
         }}
         with patch.dict(os.environ, {"NET_BILLY_CTE_EXTRACTION_PROFILE": "candidate_v2"}), \
-             patch.object(confronto, "get_offerte", return_value=[offer]):
+             patch.object(confronto, "get_offerte", return_value=[offer]), \
+             patch.object(confronto, "get_prezzo_mercato", return_value={"prezzo_medio": 0.120}):
             result = confronto.confronta_offerte(bill)[0]
         self.assertEqual(bill["economic_scope"]["status"], "verified")
-        self.assertEqual(result["bill_normalization_status"], "verified")
+        self.assertEqual(result["bill_normalization_status"], "conventional_calculable")
         self.assertEqual(result["risparmio_periodo"], 0)
 
     def test_c_and_e_fixed_price_and_fee(self):

@@ -97,7 +97,43 @@ class EconomicsTests(unittest.TestCase):
                 comparison, "get_offerte", return_value=[invalid, valid]
             ), patch.object(comparison, "get_prezzo_mercato") as market:
                 self.assertEqual([row["id"] for row in comparison.confronta_offerte(bill)], ["valid"])
-                market.assert_not_called()
+                if supply == "Luce":
+                    market.assert_called_once_with("Luce", bill["data_riferimento"])
+                else:
+                    market.assert_not_called()
+
+    def test_bill_conventional_estimate_is_profile_independent_and_diagnostic(self):
+        bill = {**BILL, "kwh_totali": 2000, "spesa_vendita_energia": 500,
+                "quota_fissa_vendita": 20}
+        results = []
+        for profile in ("legacy", "candidate_v2"):
+            with patch.dict("os.environ", {"NET_BILLY_CTE_EXTRACTION_PROFILE": profile}), patch.object(
+                comparison, "get_offerte", return_value=[offer("A", 0.1645, 18)]
+            ), patch.object(comparison, "get_prezzo_mercato", return_value={"prezzo_medio": 0.120}), patch.object(
+                comparison, "normalize_electricity_bill_conventional",
+                wraps=comparison.normalize_electricity_bill_conventional,
+            ) as normalize:
+                results.append(comparison.confronta_offerte(bill)[0])
+                self.assertEqual(str(normalize.call_args.kwargs["imbalance_unit_eur_kwh"].normalize()), "0.00132")
+                self.assertEqual(normalize.call_args.kwargs["fixed_sales_eur"], 0)
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(results[0]["bill_normalization_status"], "conventional_calculable")
+        self.assertEqual(results[0]["bill_commercial_net_price"], 0.21516364)
+        self.assertEqual(results[0]["totale_simulato"], 198.95)
+        self.assertEqual(results[0]["risparmio_annuo"], 852.60)
+        self.assertEqual(bill["quota_fissa_vendita"], 20)
+
+    def test_missing_pun_and_zero_consumption_leave_fixed_offer_ranked(self):
+        for consumption in (0, BILL["kwh_totali"]):
+            with self.subTest(consumption=consumption), patch.object(
+                comparison, "get_offerte", return_value=[offer("A", 0.1645, 18)]
+            ), patch.object(
+                comparison, "get_prezzo_mercato", side_effect=comparison.MarketPriceError("PUN non disponibile")
+            ) as market:
+                result = comparison.confronta_offerte({**BILL, "kwh_totali": consumption})[0]
+                self.assertIsNone(result["bill_commercial_net_price"])
+                self.assertEqual(result["bill_normalization_status"], "conventional_unavailable")
+                self.assertEqual(market.call_count, int(consumption > 0))
 
     def test_multiple_incomplete_and_non_finite_fixed_offers_return_empty(self):
         invalid = [offer("null", None, 12), offer("nan", float("nan"), 12),

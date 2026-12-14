@@ -2,6 +2,7 @@ from datetime import date
 from decimal import Decimal
 import logging
 import math
+from psycopg import OperationalError
 
 from database_service import get_offerte
 import os
@@ -9,7 +10,8 @@ import os
 from economic_model import (EconomicDetails, compose_unit_price,
                             conventional_economic_policy,
                             is_legacy_details, monthly_comparison,
-                            normalize_bill_for_comparison)
+                            normalize_bill_for_comparison,
+                            normalize_electricity_bill_conventional)
 import market_price_service as market_service
 
 MarketPriceError = market_service.MarketPriceError
@@ -89,13 +91,19 @@ def confronta_offerte(bolletta, *, tenant_id=None):
     candidate_mode = os.getenv("NET_BILLY_CTE_EXTRACTION_PROFILE", "legacy").strip().casefold() in {
         "candidate", "candidate_v2", "v2"
     }
-    bill_normalization = (
-        normalize_bill_for_comparison(bill=bolletta)
-        if candidate_mode and supply_type == "Luce" else
-        {"status": "not_applicable"}
+    scope = bolletta.get("economic_scope")
+    included = scope.get("sales_includes") if isinstance(scope, dict) else None
+    verified_scope = (
+        isinstance(included, dict) and scope.get("status") == "verified"
+        and all(isinstance(included.get(key), bool)
+                for key in ("imbalance", "dispatch", "capacity", "additional"))
     )
-    if bill_normalization["status"] == "verified":
-        current_variable_period = bill_normalization["comparable_sales_excluding_fixed_eur"]
+    mixed_sales_total = isinstance(scope, dict) and scope.get("sales_includes_fixed") is True
+    if (candidate_mode and supply_type == "Luce" and verified_scope
+            and scope.get("sales_includes_fixed", True) and consumption > 0):
+        # Preserve the existing ranking for callers with an explicitly mixed sales total.
+        current_variable_period = normalize_bill_for_comparison(
+            bill=bolletta)["comparable_sales_excluding_fixed_eur"]
 
     customer_power_kw = bolletta.get("potenza_kw")
     power_warning = customer_power_kw is None
@@ -125,7 +133,7 @@ def confronta_offerte(bolletta, *, tenant_id=None):
         details = EconomicDetails.model_validate(parameters["details"])
 
         if (candidate_mode and details.extraction_profile == "candidate_v2" and
-                supply_type == "Luce" and bill_normalization["status"] != "verified"):
+                supply_type == "Luce" and not verified_scope):
             logger.warning("[CONFRONTO] offerta candidata esclusa: perimetro bolletta da verificare")
             continue
 
@@ -196,15 +204,39 @@ def confronta_offerte(bolletta, *, tenant_id=None):
             "tipo_differenza": "Risparmio" if delta < 0 else "Spesa in più",
             "percentuale": round(float(percentage), 2),
             "economic_status": economic_status, "economic_warnings": warnings,
-            "bill_normalization_status": bill_normalization["status"],
-            "bill_commercial_net_price": (
-                None if bill_normalization["status"] != "verified" else
-                round(float(bill_normalization["commercial_net_eur_kwh"]), 8)
-            ),
+            "bill_normalization_status": "not_applicable",
+            "bill_commercial_net_price": None,
             "centralized_charge_reference_date": centralized_reference if details.dispatch.mode == "regulated" else None,
             "notes": fields.get("Note"), "valid_from": fields.get("valid_from"),
             "valid_until": fields.get("valid_until"),
             "cte": ({"filename": fields.get("pdf_filename"), "url": f"https://backend-net-billy-production.up.railway.app/cte-offers/{offer['id']}/pdf"} if fields.get("has_pdf") else None),
         })
+    if supply_type == "Luce" and comparisons:
+        bill_normalization_status = "conventional_unavailable"
+        bill_commercial_net_price = None
+        if consumption > 0 and market_error is None and not mixed_sales_total:
+            try:
+                pun = market if market is not None else get_prezzo_mercato(
+                    supply_type, comparison_date)["prezzo_medio"]
+                if _finite_number(pun) is not None:
+                    policy = conventional_economic_policy()
+                    losses = policy.low_voltage_loss_coefficient
+                    normalized = normalize_electricity_bill_conventional(
+                        consumption_kwh=consumption,
+                        sales_variable_eur=bolletta["spesa_vendita_energia"],
+                        fixed_sales_eur=0,
+                        imbalance_unit_eur_kwh=Decimal(str(pun)) * Decimal("0.01") * losses,
+                        additional_unit_cost_eur_kwh=0,
+                        loss_coefficient=losses,
+                        policy=policy,
+                    )
+                    bill_normalization_status = normalized["status"]
+                    bill_commercial_net_price = round(float(normalized["commercial_net_eur_kwh"]), 8)
+            except (RuntimeError, OperationalError, ValueError) as error:
+                logger.warning("[CONFRONTO] stima convenzionale bolletta non disponibile: %s", error)
+        for comparison in comparisons:
+            comparison["bill_normalization_status"] = bill_normalization_status
+            comparison["bill_commercial_net_price"] = bill_commercial_net_price
+
     comparisons.sort(key=lambda item: item["totale_simulato"])
     return comparisons
