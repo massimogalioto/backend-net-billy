@@ -378,7 +378,6 @@ def compose_unit_price(*, supply_type: str, tariff_type: str,
                        index_coefficient=1, loss_coefficient=1,
                        additional_unit_cost=0, economic_details: EconomicDetails | dict,
                        centralized_charge=None) -> Decimal:
-    details = economic_details if isinstance(economic_details, EconomicDetails) else EconomicDetails.model_validate(economic_details)
     if tariff_type == "Fisso":
         base = decimal_value(fixed_price, field="prezzo fisso")
         if supply_type == "Luce":
@@ -389,8 +388,9 @@ def compose_unit_price(*, supply_type: str, tariff_type: str,
                 decimal_value(spread, field="spread normalizzato"))
     else:
         raise ValueError("tipo tariffa non supportato")
-    return (base + decimal_value(additional_unit_cost, field="altri costi unitari") +
-            resolve_dispatch(details, centralized_charge))
+    charge = (conventional_economic_policy().total_eur_kwh if supply_type == "Luce"
+              else resolve_dispatch(economic_details, centralized_charge))
+    return base + charge
 
 
 def monthly_comparison(*, unit_price, consumption, months, offer_fixed_cost,

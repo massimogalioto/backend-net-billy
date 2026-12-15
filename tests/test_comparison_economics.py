@@ -47,7 +47,7 @@ class EconomicsTests(unittest.TestCase):
         current_monthly = BILL["spesa_vendita_energia"] / BILL["mesi_bolletta"] + BILL["quota_fissa_vendita"]
         self.assertAlmostEqual(current_monthly, 60.885)
         for result, name, cost, monthly, annual in zip(
-            results, ("A", "B"), (49.62, 56.04), (11.27, 4.85), (135.24, 58.18)
+            results, ("A", "B"), (52.37, 58.79), (8.52, 2.09), (102.19, 25.14)
         ):
             with self.subTest(offer=name):
                 self.assertEqual(result["nome_offerta"], name)
@@ -56,9 +56,9 @@ class EconomicsTests(unittest.TestCase):
                 self.assertAlmostEqual(result["risparmio_annuo"], annual, places=2)
                 self.assertEqual(result["tipo_differenza"], "Risparmio")
         # Percentage and annual savings use unrounded amounts.
-        self.assertAlmostEqual(results[0]["percentuale"], 18.51, places=2)
-        self.assertAlmostEqual(results[1]["percentuale"], 7.96, places=2)
-        self.assertNotEqual(results[1]["risparmio_annuo"], 4.85 * 12)
+        self.assertAlmostEqual(results[0]["percentuale"], 13.99, places=2)
+        self.assertAlmostEqual(results[1]["percentuale"], 3.44, places=2)
+        self.assertNotEqual(results[1]["risparmio_annuo"], 2.09 * 12)
 
     def test_network_total_does_not_affect_savings(self):
         self.assertEqual(self.compare(), self.compare({**BILL, "spesa_materia_energia": 9999}))
@@ -81,7 +81,7 @@ class EconomicsTests(unittest.TestCase):
         variable = {"id": "Variable", "fields": {"Tipo tariffa": "Variabile",
                     "Spread €/kWh": 0.015, "Costo fisso mensile": 12}}
         result = self.compare(offers=[variable], disp=0.02)[0]
-        self.assertAlmostEqual(result["totale_simulato"], 42.98, places=2)
+        self.assertAlmostEqual(result["totale_simulato"], 41.15, places=2)
 
     def test_comparison_exposes_offer_expiry_without_changing_economics(self):
         expiring = offer("Expiry", 0.149, 12)
@@ -119,8 +119,8 @@ class EconomicsTests(unittest.TestCase):
         self.assertEqual(results[0], results[1])
         self.assertEqual(results[0]["bill_normalization_status"], "conventional_calculable")
         self.assertEqual(results[0]["bill_commercial_net_price"], 0.21516364)
-        self.assertEqual(results[0]["totale_simulato"], 198.95)
-        self.assertEqual(results[0]["risparmio_annuo"], 852.60)
+        self.assertEqual(results[0]["totale_simulato"], 210.95)
+        self.assertEqual(results[0]["risparmio_annuo"], 708.60)
         self.assertEqual(bill["quota_fissa_vendita"], 20)
 
     def test_missing_pun_and_zero_consumption_leave_fixed_offer_ranked(self):

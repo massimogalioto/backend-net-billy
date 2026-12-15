@@ -49,19 +49,19 @@ class EconomicModelTests(unittest.TestCase):
         model = database_service._offer_fields(row)
         self.assertEqual(model["Economic details"]["review_status"], "normalized")
         self.assertEqual(model["Economic details"]["spread"]["status"], "documented")
-        self.assertEqual(model["Economic details"]["dispatch"]["mode"], "included")
+        self.assertEqual(model["Economic details"]["dispatch"]["mode"], "regulated")
         unit = compose_unit_price(supply_type="Luce", tariff_type="Variabile", market_price="0.1",
             index_coefficient=model["Index coefficient"], spread=model["Spread €/kWh"],
             additional_unit_cost=model["Additional unit cost"],
             economic_details=model["Economic details"])
-        self.assertEqual(unit, Decimal("0.149477"))
+        self.assertEqual(unit, Decimal("0.161477"))
         bill = {"kwh_totali": 100, "mesi_bolletta": 1, "spesa_vendita_energia": 30,
                 "quota_fissa_vendita": 10, "tipo_fornitura": "Luce",
                 "tipologia_cliente": "Business", "data_riferimento": "2026-12-02"}
         with patch.object(confronto, "get_offerte", return_value=[{"id": "saved", "fields": model}]), patch.object(
                 confronto, "get_prezzo_mercato", return_value={"prezzo_medio": 0.1}):
             compared = confronto.confronta_offerte(bill)
-        self.assertEqual(compared[0]["prezzo_kwh"], 0.1495)
+        self.assertEqual(compared[0]["prezzo_kwh"], 0.1615)
         self.assertEqual(compared[0]["economic_status"], "normalized")
 
 

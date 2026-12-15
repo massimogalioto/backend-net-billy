@@ -50,9 +50,7 @@ CTE_ENTITIES = {
     "fatturazione": "Periodicità esplicita di emissione delle fatture, per esempio Mensile o Bimestrale.",
     "min_power_kw": "Potenza minima ammessa dall'offerta in kW, solo se esplicita.",
     "max_power_kw": "Potenza massima ammessa dall'offerta in kW, solo se esplicita.",
-    "condizioni_particolari": "Sconti, domiciliazione, bolletta digitale, limiti e altre condizioni rilevanti non già estratte.",
-    "dispacciamento_importo": "Corrispettivo di dispacciamento esplicitamente quantificato; non estrarre un semplice riferimento normativo.",
-    "dispacciamento_unita": "Unità originale del corrispettivo di dispacciamento quantificato.",
+    "condizioni_particolari": "Sconti, domiciliazione, bolletta digitale, limiti e altre condizioni rilevanti non già estratte. Per le note informative, elenca gli altri corrispettivi unitari documentati con descrizione, valore e unità originali, distinguendo Condizioni iniziali e Rinnovo. Non sommare e non calcolare. Per il dispacciamento Luce riporta solo eventuali indicazioni testuali o riferimenti, senza determinare importi.",
     "dispacciamento_riferimento_arera": "Riferimento ARERA sul dispacciamento quando non è indicato un importo numerico.",
     "dispacciamento_stato": "Indica: Incluso, Separato con importo, Separato regolatorio, Non applicabile o Non determinabile.",
 }
@@ -234,26 +232,6 @@ def _scope(value, has_price):
     return "energy_only" if has_price else "unknown"
 
 
-def _dispatch_mode(data):
-    # Dispatch is an electricity-only component.  Gas offers must not be
-    # blocked by a missing electric dispatch value.
-    if data.get("tipo_fornitura") == "Gas":
-        return "not_applicable"
-    text = (_text(data.get("dispacciamento_stato")) or "").casefold()
-    if "inclus" in text:
-        return "included"
-    if "non applic" in text:
-        return "not_applicable"
-    # Only a successfully parsed numeric amount is explicit.  Provider
-    # placeholders such as "Non specificato", "Non determinabile", null-like
-    # strings, and a bare regulatory label are documentary states, not values.
-    if _economic_value(data.get("dispacciamento_importo"), data.get("dispacciamento_unita"), "Luce") is not None:
-        return "explicit"
-    if _text(data.get("dispacciamento_riferimento_arera")) or "regol" in text:
-        return "regulated"
-    return "unknown"
-
-
 def _economic_contract(data, *, candidate_mode: bool = False):
     supply, tariff = data["tipo_fornitura"], data["tariffa"]
     original = _economic_value(data["prezzo_energia_iniziale"], data["unita_prezzo_energia"], supply)
@@ -288,15 +266,7 @@ def _economic_contract(data, *, candidate_mode: bool = False):
         elif classification != "ambiguo":
             fixed_price = float(normalize_fixed_price(original, classification, coefficient))
 
-    dispatch_mode = _dispatch_mode(data)
-    if candidate_mode and dispatch_mode == "unknown":
-        # The approved conventional path does not require a documentary
-        # numeric value for regulated electricity components.  This does not
-        # invent a provider value: the comparison layer supplies the approved
-        # centralized convention once the commercial fields are valid.
-        dispatch_mode = "regulated" if supply == "Luce" else "not_applicable"
-    dispatch_value = _economic_value(data.get("dispacciamento_importo"), data.get("dispacciamento_unita"), supply)
-    additional = _economic_value(data.get("altri_corrispettivi_unitari_totale"), data.get("unita_altri_corrispettivi"), supply) or 0.0
+    dispatch_mode = "regulated" if supply == "Luce" else "not_applicable"
     details = EconomicDetails.model_validate({
         "original_price": {"value": None if original is None else str(original),
                            "unit": _text(data.get("unita_prezzo_energia")),
@@ -309,14 +279,11 @@ def _economic_contract(data, *, candidate_mode: bool = False):
                    "status": ("explicit_zero" if pure_spread == 0 else "documented" if pure_spread is not None
                               else "proposed_zero" if tariff == "Variabile" else "unknown")},
         "dispatch": {"mode": dispatch_mode,
-                     "value": None if dispatch_value is None else str(dispatch_value),
-                     "unit": _text(data.get("dispacciamento_unita")),
                      "regulatory_reference": _text(data.get("dispacciamento_riferimento_arera"))},
         "reference_index": _text(data.get("indice_mercato")),
         "documentary_formula": _text(data.get("formula_documentale")),
         "evidence": {"text": _text(data.get("evidenza_economica"))},
-        "review_status": ("insufficient" if classification == "ambiguo" or dispatch_mode == "unknown"
-                          else "normalized"),
+        "review_status": "insufficient" if classification == "ambiguo" else "normalized",
         "warning": ("Perdite non specificate: prezzo considerato netto secondo la convenzione NET BILLY."
                     if classification == "netto_presunto" else None),
     })
@@ -324,7 +291,7 @@ def _economic_contract(data, *, candidate_mode: bool = False):
         "prezzo_kwh": fixed_price, "spread": normalized_spread,
         "index_coefficient": _positive_number(data.get("coefficiente_indice")) or 1.0,
         "loss_coefficient": coefficient,
-        "additional_unit_cost": additional,
+        "additional_unit_cost": 0.0,
         "economic_details": details.model_dump(mode="json"),
     }
     if candidate_mode:
@@ -395,10 +362,10 @@ def extract_cte(file_bytes: bytes, *, profile: str = "legacy") -> dict:
         extra.append(_text(data["condizioni_particolari"]))
     if _text(data["prezzo_energia_rinnovo"]):
         extra.append(f"Prezzo rinnovo: {_text(data['prezzo_energia_rinnovo'])}")
-    if _text(data["dispacciamento_importo"]):
-        unit = f" {_text(data['dispacciamento_unita'])}" if _text(data["dispacciamento_unita"]) else ""
-        extra.append(f"Dispacciamento: {_text(data['dispacciamento_importo'])}{unit}")
-    elif _text(data["dispacciamento_riferimento_arera"]):
+    if _text(data["altri_corrispettivi_unitari_totale"]):
+        unit = _text(data["unita_altri_corrispettivi"]) or ""
+        extra.append(f"Altri corrispettivi unitari iniziali: {data['altri_corrispettivi_unitari_totale']} {unit}".rstrip())
+    if _text(data["dispacciamento_riferimento_arera"]):
         extra.append(f"Dispacciamento ARERA: {_text(data['dispacciamento_riferimento_arera'])}")
     other_notes = "; ".join(extra) or None
     economics = _economic_contract(data, candidate_mode=profile == "candidate_v2")

@@ -53,9 +53,10 @@ def _offer_economics(fields: dict, supply_type: str):
         warnings.append("Offerta legacy: dati economici non verificati")
         index_coefficient = 1
         loss_coefficient = Decimal("1.10") if supply_type == "Luce" else 1
-        additional = 0
     else:
         try:
+            if supply_type == "Luce" and isinstance(raw_details, dict):
+                raw_details = {**raw_details, "dispatch": {"mode": "regulated"}}
             parsed = EconomicDetails.model_validate(raw_details)
         except Exception as error:
             logger.warning("[CONFRONTO] economic_details non validi: %s", error)
@@ -64,7 +65,7 @@ def _offer_economics(fields: dict, supply_type: str):
         status = parsed.review_status
         if status in {"insufficient", "legacy_unverified"}:
             return None
-        if parsed.loss_classification == "ambiguo" or parsed.dispatch.mode == "unknown":
+        if parsed.loss_classification == "ambiguo" or (supply_type == "Gas" and parsed.dispatch.mode == "unknown"):
             return None
         if tariff == "Variabile" and parsed.spread.status in {"proposed_zero", "unknown"}:
             return None
@@ -73,11 +74,10 @@ def _offer_economics(fields: dict, supply_type: str):
             status = "comparable_with_warning"
         index_coefficient = fields.get("Index coefficient")
         loss_coefficient = fields.get("Loss coefficient")
-        additional = fields.get("Additional unit cost")
     if supply_type == "Gas":
         loss_coefficient = 1
     return ({"details": details, "index_coefficient": index_coefficient,
-             "loss_coefficient": loss_coefficient, "additional": additional}, status, warnings)
+             "loss_coefficient": loss_coefficient}, status, warnings)
 
 
 def confronta_offerte(bolletta, *, tenant_id=None):
@@ -143,20 +143,15 @@ def confronta_offerte(bolletta, *, tenant_id=None):
                 market = market_payload["prezzo_medio"]
                 # Compatibility with recorded/mocked legacy responses. The real
                 # service no longer couples the charge to the market index.
-                if economic_status == "legacy_unverified" and "disp" in market_payload:
+                if supply_type == "Gas" and economic_status == "legacy_unverified" and "disp" in market_payload:
                     centralized = market_payload["disp"]
             except MarketPriceError as error:
                 market_error = error
                 logger.warning("[CONFRONTO] offerte variabili escluse: prezzo di mercato non disponibile: %s", error)
         if tariff == "Variabile" and market is None:
             continue
-        if details.dispatch.mode == "regulated" and centralized is None and centralized_error is None:
-            if details.extraction_profile == "candidate_v2" and supply_type == "Luce":
-                # The candidate path uses the approved deterministic convention;
-                # documentary regulated values remain diagnostic only.
-                centralized = float(conventional_economic_policy().total_eur_kwh)
-                centralized_reference = "approved_conventional_policy"
-            else:
+        if supply_type == "Gas" and details.dispatch.mode == "regulated":
+            if centralized is None and centralized_error is None:
                 try:
                     charge = get_corrispettivo_centralizzato(supply_type, comparison_date)
                     centralized = charge["valore"]
@@ -165,8 +160,8 @@ def confronta_offerte(bolletta, *, tenant_id=None):
                 except MarketPriceError as error:
                     centralized_error = error
                     logger.warning("[CONFRONTO] offerte escluse id=%s motivo=corrispettivo_non_disponibile", offer_id)
-        if details.dispatch.mode == "regulated" and centralized is None:
-            continue
+            if centralized is None:
+                continue
 
         try:
             unit_price = compose_unit_price(
@@ -174,7 +169,6 @@ def confronta_offerte(bolletta, *, tenant_id=None):
                 spread=spread, market_price=market,
                 index_coefficient=parameters["index_coefficient"],
                 loss_coefficient=parameters["loss_coefficient"],
-                additional_unit_cost=parameters["additional"],
                 economic_details=details, centralized_charge=centralized)
             result = monthly_comparison(
                 unit_price=unit_price, consumption=consumption, months=months,
@@ -206,7 +200,10 @@ def confronta_offerte(bolletta, *, tenant_id=None):
             "economic_status": economic_status, "economic_warnings": warnings,
             "bill_normalization_status": "not_applicable",
             "bill_commercial_net_price": None,
-            "centralized_charge_reference_date": centralized_reference if details.dispatch.mode == "regulated" else None,
+            "centralized_charge_reference_date": (
+                "approved_conventional_policy" if supply_type == "Luce"
+                else centralized_reference if details.dispatch.mode == "regulated" else None
+            ),
             "notes": fields.get("Note"), "valid_from": fields.get("valid_from"),
             "valid_until": fields.get("valid_until"),
             "cte": ({"filename": fields.get("pdf_filename"), "url": f"https://backend-net-billy-production.up.railway.app/cte-offers/{offer['id']}/pdf"} if fields.get("has_pdf") else None),

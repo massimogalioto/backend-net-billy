@@ -133,7 +133,26 @@ class CteExtractionTests(unittest.TestCase):
         self.assertEqual(result["economic_details"]["dispatch"]["mode"], "not_applicable")
         self.assertIsNone(result["economic_details"]["dispatch"]["value"])
 
-    def test_dispatch_regulatory_reference_and_numeric_value_keep_distinct_modes(self):
+    def test_other_charges_are_informative_in_both_profiles(self):
+        reply = entities(
+            tipo_fornitura="Luce", tariffa="Fisso",
+            prezzo_energia_iniziale="0.20", unita_prezzo_energia="EUR/kWh",
+            altri_corrispettivi_unitari_totale="0.0010",
+            unita_altri_corrispettivi="EUR/kWh",
+            condizioni_particolari="Condizioni iniziali: servizio 0.0010 EUR/kWh; Rinnovo: servizio 0.0531 EUR/kWh",
+            dispacciamento_importo="0.0200", dispacciamento_unita="EUR/kWh",
+        )
+        for profile in ("legacy", "candidate_v2"):
+            with self.subTest(profile=profile), patch.object(cte, "extract_pdf", return_value=reply) as extract:
+                result = cte.extract_cte(b"%PDF", profile=profile)
+                self.assertNotIn("dispacciamento_importo", extract.call_args.args[1])
+                self.assertNotIn("dispacciamento_unita", extract.call_args.args[1])
+                self.assertEqual(result["additional_unit_cost"], 0)
+                self.assertIsNone(result["economic_details"]["dispatch"]["value"])
+                self.assertIn("Condizioni iniziali: servizio 0.0010 EUR/kWh", result["notes"])
+                self.assertIn("Rinnovo: servizio 0.0531 EUR/kWh", result["notes"])
+
+    def test_dispatch_documentary_values_do_not_set_an_economic_amount(self):
         regulatory = self.extract(entities(
             tipo_fornitura="Luce", tariffa="Prezzo fisso",
             prezzo_energia_iniziale="0,20", unita_prezzo_energia="EUR/kWh",
@@ -150,8 +169,8 @@ class CteExtractionTests(unittest.TestCase):
             dispacciamento_importo="0,007", dispacciamento_unita="EUR/kWh",
             dispacciamento_stato="Separato con importo",
         ))
-        self.assertEqual(explicit["economic_details"]["dispatch"]["mode"], "explicit")
-        self.assertEqual(explicit["economic_details"]["dispatch"]["value"], "0.007")
+        self.assertEqual(explicit["economic_details"]["dispatch"]["mode"], "regulated")
+        self.assertIsNone(explicit["economic_details"]["dispatch"]["value"])
 
 
 if __name__ == "__main__":
