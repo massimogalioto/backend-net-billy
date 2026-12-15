@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import confronto
 import cte_extraction
+import salva_offerta_endpoint
 import database_service
 from economic_model import compose_unit_price
 from salva_offerta_endpoint import OffertaInput
@@ -62,3 +63,60 @@ class EconomicModelTests(unittest.TestCase):
             compared = confronto.confronta_offerte(bill)
         self.assertEqual(compared[0]["prezzo_kwh"], 0.1495)
         self.assertEqual(compared[0]["economic_status"], "normalized")
+
+
+class FixedPriceImportTests(unittest.TestCase):
+    def test_selected_documentary_price_survives_preview_and_save(self):
+        cases = (
+            ("Alperia pair 0.1490 / 0.1639", "Luce", "0.1490", "Prezzo netto", "Perdite escluse", "netto_esplicito", 0.1490),
+            ("Sorgenia pair 0.1645 / 0.1810", "Luce", "0.1645", "Monorario netto", "Perdite escluse", "netto_esplicito", 0.1645),
+            ("net only", "Luce", "0.20", "Prezzo netto", "Perdite escluse", "netto_esplicito", 0.20),
+            ("gross only", "Luce", "0.22", "Prezzo lordo", "Perdite incluse", "lordo_esplicito", 0.20),
+            ("unspecified", "Luce", "0.20", "Prezzo Luce", None, "netto_presunto", 0.20),
+            ("contradictory", "Luce", "0.22", "Prezzo Luce", "Perdite incluse e perdite escluse", "ambiguo", None),
+            ("gas", "Gas", "0.52", "Prezzo Gas", None, None, 0.52),
+        )
+        user = type("User", (), {"tenant_id": "tenant"})()
+        for profile in ("legacy", "candidate_v2"):
+            for name, supply, original, label, inclusion, classification, net in cases:
+                with self.subTest(profile=profile, case=name):
+                    values = {
+                        "tipo_fornitura": supply, "tariffa": "Fisso", "tipologia_cliente": "Business",
+                        "fornitore": "Synthetic", "nome_offerta": name,
+                        "prezzo_energia_iniziale": original, "denominazione_prezzo": label,
+                        "unita_prezzo_energia": "EUR/kWh" if supply == "Luce" else "EUR/Smc",
+                        "prezzo_energia_rinnovo": "0.0531", "dispacciamento_stato": "Non applicabile",
+                    }
+                    if inclusion is not None:
+                        values["perdite_indicazione"] = inclusion
+                    reply = [{"type": key, "text": value} for key, value in values.items()]
+                    with patch.object(cte_extraction, "extract_pdf", return_value=reply) as extract:
+                        extracted = cte_extraction.extract_cte(b"%PDF", profile=profile)
+                    instructions = extract.call_args.args[1]
+                    self.assertIn("esplicitamente al netto", instructions["prezzo_energia_iniziale"])
+                    self.assertIn("stesso prezzo", instructions["perdite_indicazione"])
+                    details = extracted["economic_details"]
+                    self.assertEqual(Decimal(details["original_price"]["value"]), Decimal(original))
+                    self.assertEqual(details["original_price"]["label"], label)
+                    self.assertEqual(details["loss_classification"], classification)
+                    self.assertIsNone(extracted["spread"])
+                    if net is None:
+                        self.assertIsNone(extracted["prezzo_kwh"])
+                        with patch.object(salva_offerta_endpoint, "insert_offer") as insert:
+                            self.assertEqual(salva_offerta_endpoint.normalizza(extracted, user).status_code, 422)
+                            self.assertEqual(salva_offerta_endpoint.salva(extracted, user).status_code, 422)
+                        insert.assert_not_called()
+                        continue
+                    self.assertAlmostEqual(extracted["prezzo_kwh"], net)
+                    if classification == "netto_presunto":
+                        self.assertTrue(details["warning"])
+                    first = salva_offerta_endpoint.normalizza(extracted, user)["offerta"]
+                    second = salva_offerta_endpoint.normalizza(first, user)["offerta"]
+                    self.assertEqual(first, second)
+                    with patch.object(salva_offerta_endpoint, "find_duplicate_cte_offer", return_value=None), patch.object(
+                        salva_offerta_endpoint, "ensure_active_cte_capacity"
+                    ), patch.object(salva_offerta_endpoint, "insert_offer", return_value="saved") as insert:
+                        self.assertTrue(salva_offerta_endpoint.salva(second, user)["successo"])
+                    saved = insert.call_args.args[0]
+                    self.assertAlmostEqual(saved["prezzo_kwh"], net)
+                    self.assertEqual(saved["economic_details"], details)
