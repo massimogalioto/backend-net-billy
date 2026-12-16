@@ -42,7 +42,10 @@ class CteExtractionTests(unittest.TestCase):
             "fornitore", "nome_offerta", "tipologia_cliente", "tariffa", "prezzo_kwh", "spread",
             "costo_fisso", "valid_from", "valid_until", "vincoli", "tipo_fornitura", "min_power_kw",
             "max_power_kw", "fatturazione", "recesso_anticipato", "altre_note", "notes",
+            "index_coefficient", "loss_coefficient", "additional_unit_cost", "economic_details",
         })
+        self.assertEqual(result["economic_details"]["loss_classification"], "netto_presunto")
+        self.assertEqual(result["economic_details"]["review_status"], "normalized")
         OffertaInput(**result)
 
     def test_variable_offer_spread_monthly_cost_and_dispatch_reference(self):

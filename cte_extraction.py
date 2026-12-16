@@ -22,11 +22,11 @@ CTE_ENTITIES = {
     "tariffa": "Identifica Fisso oppure Variabile per il periodo iniziale. PUN, PUN Index GME e PSV sono Variabile anche con spread zero. Non usare le condizioni di rinnovo; se mista o ambigua non inventare.",
     "fornitore": "Società che vende energia al cliente, non distributore o gestore di rete.",
     "nome_offerta": "Denominazione commerciale esatta dell'offerta.",
-    "prezzo_energia_iniziale": "Prezzo unitario originale iniziale della componente indicata nel documento. Per un'offerta Luce a prezzo fisso, scegli il prezzo commerciale unitario esplicitamente al netto delle perdite di rete, anche quando il documento riporta anche il corrispondente lordo. Se è disponibile solo il lordo, restituisci il lordo come scritto. Se le perdite non sono specificate, restituisci il prezzo come scritto. Non normalizzare e non fare calcoli. Escludi rinnovi, trasporto, oneri, IVA e imposte.",
+    "prezzo_energia_iniziale": "Prezzo unitario della materia energia applicato nel periodo contrattuale iniziale. Restituisci il valore come scritto nel documento, senza calcoli. Escludi i prezzi di rinnovo.",
     "unita_prezzo_energia": "Unità originale associata al prezzo energia iniziale selezionato, per esempio €/kWh o €/Smc.",
     "denominazione_prezzo": "Denominazione documentale della componente del prezzo selezionato, per esempio Pnetto, Plordo, Pvol, Prezzo Luce o componente energia. Per Luce a prezzo fisso, riporta solo l'etichetta associata al valore restituito in prezzo_energia_iniziale, senza usare l'etichetta dell'altro prezzo o del rinnovo.",
     "prezzo_perimetro": "Indica se il prezzo è della sola energia oppure sintetico/all-in. Restituisci Sola energia, All-in o Non determinabile.",
-    "perdite_indicazione": "Testo documentale che indica se le perdite di rete sono incluse, escluse, nette, lorde o contraddittorie. Per Luce a prezzo fisso, riferisciti esclusivamente al prezzo selezionato in prezzo_energia_iniziale: usa Perdite escluse se il documento lo indica esplicitamente come netto e Perdite incluse se lo indica esplicitamente come lordo. Se il documento dà indicazioni incompatibili per lo stesso prezzo, usa Perdite incluse e perdite escluse. Una coppia di prezzi netto e lordo chiaramente distinti non è una contraddizione. Se l'inclusione non è specificata per il prezzo selezionato, ometti il campo. Non dedurre e non calcolare.",
+    "perdite_indicazione": "Il prezzo restituito in prezzo_energia_iniziale comprende le perdite di rete? Rispondi esclusivamente: SI, NO oppure NON SPECIFICATO.",
     "coefficiente_perdite": "Coefficiente numerico documentale delle perdite, solo se esplicito o univocamente indicato. Non calcolare.",
     "livello_tensione": "Livello di tensione esplicitamente applicabile all'offerta, per esempio bassa tensione (BT). Ometti se non indicato.",
     "prezzo_energia_rinnovo": "Prezzo previsto esclusivamente dopo il periodo iniziale; non confonderlo con il prezzo iniziale.",
@@ -345,7 +345,12 @@ def extract_cte(file_bytes: bytes, *, profile: str = "legacy") -> dict:
     except ValidationError as error:
         _validation_error(error, getattr(entities, "duration_ms", None))
     data = raw.model_dump()
-    if profile == "candidate_v2":
+    fixed_light_answer = (
+        data["tipo_fornitura"] == "Luce" and data["tariffa"] == "Fisso"
+        and " ".join((data["perdite_indicazione"] or "").split()).casefold()
+        in {"si", "no", "non specificato"}
+    )
+    if profile == "candidate_v2" and not fixed_light_answer:
         # Feed only the canonical semantic classification into the economic
         # normalizer; the raw/provider value remains preserved in the profile
         # metadata and is never rewritten in cache.
