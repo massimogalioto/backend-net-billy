@@ -187,6 +187,7 @@ def confronta_offerte(bolletta, *, tenant_id=None):
             "id": offer_id, "fornitore": fields.get("Fornitore"),
             "nome_offerta": fields.get("Nome offerta"), "tariffa": tariff,
             "prezzo_kwh": round(float(unit_price), 4),
+            "prezzo_cte": fixed_price if tariff == "Fisso" else spread,
             "unita_prezzo": "EUR/Smc" if supply_type == "Gas" else "EUR/kWh",
             "costo_fisso": fields.get("Costo fisso mensile", 0),
             "totale_simulato": round(float(result["offer_cost"]), 2),
