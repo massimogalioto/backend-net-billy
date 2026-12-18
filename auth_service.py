@@ -13,6 +13,7 @@ from psycopg.errors import UniqueViolation
 from database_service import _connection
 
 SESSION_COOKIE = "net_billy_session"
+APPLICATION_ROLES = frozenset({"tenant_admin", "operator", "agent"})
 _hasher = PasswordHasher()
 
 
@@ -25,6 +26,13 @@ class CurrentUser:
     tenant_name: str
     plan_code: str | None
     plan_name: str | None
+    role: str = "operator"
+
+
+def _validated_role(value: str) -> str:
+    if value not in APPLICATION_ROLES:
+        raise HTTPException(status_code=401, detail="Autenticazione richiesta")
+    return value
 
 
 def hash_password(password: str) -> str:
@@ -57,7 +65,7 @@ def create_session(user_id: str) -> str:
 
 def login(email: str, password: str) -> tuple[CurrentUser, str]:
     with _connection() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.tenant_id,
+        cur.execute("""SELECT u.id, u.email, u.first_name, u.last_name, u.password_hash, u.tenant_id, u.role,
                               t.company_name, p.code AS plan_code, p.name AS plan_name
                        FROM users u JOIN tenants t ON t.id = u.tenant_id
                        LEFT JOIN subscriptions s ON s.tenant_id = u.tenant_id
@@ -74,7 +82,7 @@ def login(email: str, password: str) -> tuple[CurrentUser, str]:
 
 
 def register(*, company_name: str, name: str, email: str, password: str) -> tuple[CurrentUser, str]:
-    """Create tenant, operator and FREE subscription in one database transaction."""
+    """Create a tenant, its first tenant admin and a FREE subscription atomically."""
     normalized_email = email.strip().lower()
     first_name, _, last_name = name.strip().partition(" ")
     try:
@@ -91,8 +99,8 @@ def register(*, company_name: str, name: str, email: str, password: str) -> tupl
             tenant = cur.fetchone()
             cur.execute("""INSERT INTO users
                            (tenant_id, first_name, last_name, email, password_hash, role, is_active, email_verified)
-                           VALUES (%s, %s, %s, %s, %s, 'operator', TRUE, FALSE)
-                           RETURNING id, email, first_name, last_name, tenant_id""",
+                           VALUES (%s, %s, %s, %s, %s, 'tenant_admin', TRUE, FALSE)
+                           RETURNING id, email, first_name, last_name, tenant_id, role""",
                         (tenant["id"], first_name, last_name, normalized_email, hash_password(password)))
             created = cur.fetchone()
             cur.execute("""INSERT INTO subscriptions
@@ -102,7 +110,8 @@ def register(*, company_name: str, name: str, email: str, password: str) -> tupl
             user = CurrentUser(id=str(created["id"]), email=created["email"],
                                name=" ".join(item for item in (created["first_name"], created["last_name"]) if item),
                                tenant_id=str(tenant["id"]), tenant_name=tenant["company_name"],
-                               plan_code=plan["code"], plan_name=plan["name"])
+                               plan_code=plan["code"], plan_name=plan["name"],
+                               role=_validated_role(created["role"]))
     except UniqueViolation as error:
         raise HTTPException(status_code=409, detail="Email già registrata") from error
     return user, create_session(user.id)
@@ -112,14 +121,15 @@ def _row_to_user(row) -> CurrentUser:
     return CurrentUser(id=str(row["id"]), email=row["email"],
                        name=" ".join(item for item in (row["first_name"], row["last_name"]) if item),
                        tenant_id=str(row["tenant_id"]), tenant_name=row["company_name"],
-                       plan_code=row.get("plan_code"), plan_name=row.get("plan_name"))
+                       plan_code=row.get("plan_code"), plan_name=row.get("plan_name"),
+                       role=_validated_role(row["role"]))
 
 
 def current_user(session_token: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> CurrentUser:
     if not session_token:
         raise HTTPException(status_code=401, detail="Autenticazione richiesta")
     with _connection() as conn, conn.cursor() as cur:
-        cur.execute("""SELECT u.id, u.email, u.first_name, u.last_name, u.tenant_id, t.company_name,
+        cur.execute("""SELECT u.id, u.email, u.first_name, u.last_name, u.tenant_id, u.role, t.company_name,
                               p.code AS plan_code, p.name AS plan_name
                        FROM auth_sessions a JOIN users u ON u.id = a.user_id
                        JOIN tenants t ON t.id = u.tenant_id
@@ -146,6 +156,7 @@ def logout(response: Response, session_token: str | None) -> None:
 
 def auth_payload(user: CurrentUser) -> dict:
     return {"id": user.id, "email": user.email, "name": user.name,
+            "role": user.role,
             "tenant": {"id": user.tenant_id, "name": user.tenant_name},
             "plan": {"code": user.plan_code, "name": user.plan_name}}
 

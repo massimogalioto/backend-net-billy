@@ -22,6 +22,7 @@ class AuthEndpointTests(unittest.TestCase):
             response = self.client.post("/auth/login", json={"email": USER.email, "password": "correct-password"})
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["tenant"]["id"], "tenant-a")
+        self.assertEqual(response.json()["role"], "operator")
         self.assertNotIn("opaque-session-token", response.text)
         self.assertIn("HttpOnly", response.headers["set-cookie"])
         self.assertIn("SameSite=none", response.headers["set-cookie"])
@@ -33,11 +34,12 @@ class AuthEndpointTests(unittest.TestCase):
         self.assertEqual(response.json()["detail"], "Email o password non validi")
 
     def test_register_returns_free_user_and_sets_session_cookie(self):
-        free_user = CurrentUser("user-free", "new@example.com", "Mario", "tenant-free", "Nuova attività", "FREE", "Free")
+        free_user = CurrentUser("user-free", "new@example.com", "Mario", "tenant-free", "Nuova attività", "FREE", "Free", "tenant_admin")
         with patch.object(auth_endpoint, "register", return_value=(free_user, "opaque-registration-token")):
             response = self.client.post("/auth/register", json={"company_name": "Nuova attività", "name": "Mario", "email": "NEW@EXAMPLE.COM", "password": "password-lunga"})
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.json()["plan"]["code"], "FREE")
+        self.assertEqual(response.json()["role"], "tenant_admin")
         self.assertIn("HttpOnly", response.headers["set-cookie"])
         self.assertNotIn("opaque-registration-token", response.text)
 
@@ -55,6 +57,7 @@ class AuthEndpointTests(unittest.TestCase):
         response = self.client.get("/auth/me")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()["plan"]["code"], "START")
+        self.assertEqual(response.json()["role"], "operator")
         self.assertNotIn("password_hash", response.text)
 
 
