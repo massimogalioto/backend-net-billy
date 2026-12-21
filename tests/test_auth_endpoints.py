@@ -53,12 +53,21 @@ class AuthEndpointTests(unittest.TestCase):
 
     def test_me_requires_authenticated_user_and_never_returns_hash(self):
         self.assertEqual(self.client.get("/auth/me").status_code, 401)
-        self.app.dependency_overrides[auth_endpoint.current_user] = lambda: USER
-        response = self.client.get("/auth/me")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["plan"]["code"], "START")
-        self.assertEqual(response.json()["role"], "operator")
-        self.assertNotIn("password_hash", response.text)
+        for role in ("tenant_admin", "operator", "agent"):
+            with self.subTest(role=role):
+                user = CurrentUser(
+                    f"user-{role}", f"{role}@example.com", role,
+                    "tenant-a", "Net Billy Demo", "START", "Start", role,
+                )
+                self.app.dependency_overrides[auth_endpoint.current_user] = lambda user=user: user
+                response = self.client.get("/auth/me")
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["id"], f"user-{role}")
+                self.assertEqual(response.json()["tenant_id"], "tenant-a")
+                self.assertEqual(response.json()["tenant"]["id"], "tenant-a")
+                self.assertEqual(response.json()["plan"]["code"], "START")
+                self.assertEqual(response.json()["role"], role)
+                self.assertNotIn("password_hash", response.text)
 
 
 if __name__ == "__main__":

@@ -156,7 +156,7 @@ def logout(response: Response, session_token: str | None) -> None:
 
 def auth_payload(user: CurrentUser) -> dict:
     return {"id": user.id, "email": user.email, "name": user.name,
-            "role": user.role,
+            "tenant_id": user.tenant_id, "role": user.role,
             "tenant": {"id": user.tenant_id, "name": user.tenant_name},
             "plan": {"code": user.plan_code, "name": user.plan_name}}
 
