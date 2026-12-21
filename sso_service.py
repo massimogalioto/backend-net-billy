@@ -46,7 +46,7 @@ def _pkce_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def _client_credentials(authorization: str | None) -> tuple[str, str]:
+def authenticate_crm_client(authorization: str | None) -> str:
     if not authorization or not authorization.startswith("Basic "):
         raise HTTPException(status_code=401, detail="Client CRM non autenticato")
     try:
@@ -58,7 +58,7 @@ def _client_credentials(authorization: str | None) -> tuple[str, str]:
     if not (secrets.compare_digest(client_id, CRM_AUDIENCE) and
             secrets.compare_digest(client_secret, expected_secret)):
         raise HTTPException(status_code=401, detail="Client CRM non autenticato")
-    return client_id, client_secret
+    return client_id
 
 
 def issue_crm_code(*, session_token: str | None, redirect_uri: str, state: str,
@@ -94,7 +94,7 @@ def issue_crm_code(*, session_token: str | None, redirect_uri: str, state: str,
 
 def exchange_crm_code(*, authorization: str | None, code: str,
                       code_verifier: str, redirect_uri: str) -> dict[str, str]:
-    client_id, _ = _client_credentials(authorization)
+    client_id = authenticate_crm_client(authorization)
     if redirect_uri not in _redirect_uris():
         raise HTTPException(status_code=400, detail="Redirect URI non autorizzata")
     challenge = _pkce_challenge(code_verifier)
