@@ -12,8 +12,12 @@ from scaledown_provider import ScaleDownError, ScaleDownResponseError, extract_p
 
 BOLLETTA_ENTITIES = {
     "cliente": "Intestatario effettivo della fornitura: nome e cognome oppure ragione sociale. lo si trova anche come -Intestatario contratto- potrebbe pure mancare in alcune bollette. in quel caso prendere il cliente di reapito, di solito in alto a sinistra della prima pagina Non usare il fornitore di energia.",
+    "codice_fiscale": "Codice fiscale dell'intestatario della fornitura. Restituiscilo solo se esplicitamente presente e non confonderlo con partita IVA o codici del fornitore.",
+    "partita_iva": "Partita IVA dell'intestatario della fornitura. Restituiscila solo se esplicitamente presente e non confonderla con il codice fiscale o la partita IVA del fornitore.",
     "indirizzo": "Indirizzo completo del punto di fornitura, si trova di solito nella seconda pagina in alto, sotto la scritta 'indirizzo di fornitura o simili ' distinto dall'indirizzo di recapito quando possibile.",
+    "comune": "Comune del punto di fornitura, distinto dal comune dell'indirizzo di recapito o della sede del fornitore. Non dedurlo se non e' chiaramente identificabile.",
     "pod": "Codice POD per energia elettrica oppure PDR per gas. spesso sotto o accanto la scritta 'POD (punto di prelievo)' di solito si trova nella seconda pagina. Restituisci il codice della fornitura corrente.",
+    "consumo_annuo": "Consumo annuo della fornitura esplicitamente indicato in bolletta: kWh per luce o Smc per gas. Non annualizzare il consumo del periodo e non usare il consumo totale fatturato.",
     "kwh_totali": "Consumo totale fatturato nel solo periodo: kWh per Luce o Smc per Gas. Non sommare storico, letture, periodi diversi, ricalcoli duplicati o pubblicità.",
     "mesi_bolletta": "Numero di mesi coperti dal periodo fatturato. Ricavalo dalle date reali: gennaio-febbraio vale 2, un solo mese vale 1. potresti trovare anche dal - al in quel caso fai la differenza dei mesi. Non assumere automaticamente due mesi.",
     "spesa_vendita_energia": "Importo totale del periodo in euro della sola vendita energia per consumi. Priorità 1: sottovoce di cui spesa per la vendita. Priorità 2: equivalente specifico della componente commerciale. Priorità 3: voce generale solo se esclusivamente vendita e senza scomposizione più precisa. Mai totale fattura, totale quota consumi composto, prezzo unitario, rete, oneri o quota fissa. Il controllo vendita più rete/oneri circa uguale al totale serve solo a disambiguare; non calcolare per sottrazione.",
@@ -22,6 +26,7 @@ BOLLETTA_ENTITIES = {
     "tipo_fornitura": "Identifica Luce oppure Gas dall'oggetto della fornitura, POD/PDR e unità di consumo; ignora offerte alternative pubblicizzate.",
     "tipologia_cliente": "Identifica Residenziale oppure Business dalla tipologia contrattuale o d'uso. Domestico è Residenziale; altri usi, non domestico o impresa sono Business. Non usare semplicemente la presenza di dati aziendali.",
     "potenza_kw": "Potenza contrattualmente impegnata in kW. Non usare potenza disponibile, picchi o potenza misurata.",
+    "fornitore": "Nome del fornitore che ha emesso la bolletta. Non usare il nome dell'intestatario, del distributore o di offerte pubblicizzate.",
 }
 
 # The same semantic prompt is used for every supplier and layout. Entity names
@@ -39,8 +44,12 @@ BOLLETTA_ENTITIES.update({
 class BollettaExtraction(BaseModel):
     model_config = ConfigDict(extra="ignore")
     cliente: str | None = None
+    codice_fiscale: str | None = None
+    partita_iva: str | None = None
     indirizzo: str | None = None
+    comune: str | None = None
     pod: str | None = None
+    consumo_annuo: float | None = None
     kwh_totali: float | None = None
     mesi_bolletta: int | None = None
     spesa_materia_energia: float | None = None
@@ -49,6 +58,7 @@ class BollettaExtraction(BaseModel):
     tipo_fornitura: Literal["Luce", "Gas"] | None = None
     tipologia_cliente: Literal["Residenziale", "Business"] | None = None
     potenza_kw: float | None = None
+    fornitore: str | None = None
 
 
 class BollettaExtractionResult(dict):
@@ -72,6 +82,9 @@ _FIXED_PERIOD_ALIASES = {
 _REQUIRED_FIELDS = (
     "kwh_totali", "mesi_bolletta", "spesa_vendita_energia", "quota_fissa_vendita",
     "tipo_fornitura", "tipologia_cliente",
+)
+_OPTIONAL_CRM_FIELDS = (
+    "codice_fiscale", "partita_iva", "comune", "consumo_annuo", "fornitore",
 )
 _FALLBACK_INSTRUCTION = (
     "Recover only the requested missing bill entities from the same PDF without inventing values. "
@@ -162,7 +175,7 @@ def _normalize_entities(entities: list[dict]) -> tuple[dict, list[tuple[str, str
     matter = sales
     fixed_cost = _nonnegative(values.get("quota_fissa_vendita"))
     fixed_period = _choice(values.get("periodicita_quota_fissa"), _FIXED_PERIOD_ALIASES)
-    for field in ("kwh_totali", "spesa_vendita_energia", "quota_fissa_vendita", "potenza_kw"):
+    for field in ("kwh_totali", "consumo_annuo", "spesa_vendita_energia", "quota_fissa_vendita", "potenza_kw"):
         if values.get(field) is not None and _nonnegative(values[field]) is None:
             invalid.append((field, "invalid_number"))
     for field, aliases in (("tipo_fornitura", _SUPPLY_ALIASES), ("tipologia_cliente", _CUSTOMER_ALIASES)):
@@ -180,16 +193,24 @@ def _normalize_entities(entities: list[dict]) -> tuple[dict, list[tuple[str, str
         elif fixed_period != "Mensile":
             fixed_cost = None
     normalized = {
-        "cliente": _text(values.get("cliente")), "indirizzo": _text(values.get("indirizzo")),
-        "pod": _text(values.get("pod")), "kwh_totali": _nonnegative(values.get("kwh_totali")),
+        "cliente": _text(values.get("cliente")),
+        "codice_fiscale": _text(values.get("codice_fiscale")),
+        "partita_iva": _text(values.get("partita_iva")),
+        "indirizzo": _text(values.get("indirizzo")), "comune": _text(values.get("comune")),
+        "pod": _text(values.get("pod")), "consumo_annuo": _nonnegative(values.get("consumo_annuo")),
+        "kwh_totali": _nonnegative(values.get("kwh_totali")),
         "mesi_bolletta": months, "spesa_materia_energia": matter, "spesa_vendita_energia": sales,
         "quota_fissa_vendita": fixed_cost,
         "tipo_fornitura": _choice(values.get("tipo_fornitura"), _SUPPLY_ALIASES),
         "tipologia_cliente": _choice(values.get("tipologia_cliente"), _CUSTOMER_ALIASES),
         "potenza_kw": _nonnegative(values.get("potenza_kw")),
+        "fornitore": _text(values.get("fornitore")),
     }
     try:
         result = BollettaExtraction.model_validate(normalized).model_dump()
+        for field in _OPTIONAL_CRM_FIELDS:
+            if result[field] is None:
+                result.pop(field)
         return result, sorted(set(invalid)), unknown
     except ValidationError as error:
         _validation_error(error, getattr(entities, "duration_ms", None))
